@@ -292,7 +292,7 @@ class Smoke:
         node = title_node
         while node in parents:
             candidates = [child for child in node.iter("node") if child.get("package") == PACKAGE
-                          and button_description == child.get("content-desc")]
+                          and (child.get("content-desc") or "").split(", ")[0] == button_description]
             if len(candidates) == 1 and self.tap_node(tree, candidates[0]):
                 return
             node = parents[node]
@@ -454,6 +454,19 @@ class Smoke:
             self.record("cleanup only this run's inserted fixture URIs", "failed" if failed else "passed")
         return not failed
 
+    def ensure_panel_connected(self, language):
+        """The run starts with a force-stop, which drops the panel link; a real send needs it back.
+
+        Without a link the app only does a short scan and answers "no panel in range" even
+        when the panel is on, so the upload tests connect from the Panel tab first.
+        """
+        connected = ("Panel připojen", "Panel connected")
+        self.tab("navigation_panel")
+        if not any(label in connected for label in self.labels(self.tree())):
+            self.click("Připojit panel" if language == "cs" else "Connect panel")
+        self.see_any(connected, timeout=45)
+        self.record("panel connected for the real upload")
+
     def upload_fixture(self, title):
         self.click_related(title, "Odeslat GIF do panelu")
         self.see("Panel")
@@ -606,6 +619,10 @@ class Smoke:
             self.fixture_checks(seeded)
         if imports:
             self.import_checks(seeded)
+        if upload or cancel_upload:
+            self.ensure_panel_connected(language)
+            self.tab("navigation_library")
+            self.see(ui("library_title", language))
         if upload:
             self.upload_fixture(next(title for title, kind in seeded if kind == "valid"))
         if cancel_upload:
