@@ -1,14 +1,17 @@
 plugins {
     alias(libs.plugins.androidLibrary)
-    alias(libs.plugins.kotlinAndroid)
+    alias(libs.plugins.kotlinCompose)
     alias(libs.plugins.hiltAndroid)
     id("com.google.devtools.ksp")
 }
 
 android {
     namespace = "com.batoh.feature.search"
-    compileSdk = 34
-    buildToolsVersion = "34.0.0"
+    compileSdk {
+        version = release(37) {
+            minorApiLevel = 1
+        }
+    }
 
     defaultConfig {
         minSdk = 26
@@ -17,14 +20,8 @@ android {
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17
     }
-    kotlinOptions {
-        jvmTarget = "17"
-    }
     buildFeatures {
         compose = true
-    }
-    composeOptions {
-        kotlinCompilerExtensionVersion = "1.5.10"
     }
 }
 
@@ -41,6 +38,7 @@ dependencies {
     implementation(libs.androidx.ui)
     implementation(libs.androidx.compose.animation)
     implementation(libs.androidx.material3)
+    implementation(libs.androidx.material.icons.extended)
     
     implementation(libs.hilt.android)
     ksp(libs.hilt.compiler)

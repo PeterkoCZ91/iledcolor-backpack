@@ -5,7 +5,7 @@ documentation for iledcolor-compatible 64 × 64 LED backpacks and iPixel Color L
 
 [![CI](https://github.com/PeterkoCZ91/iledcolor-backpack/actions/workflows/ci.yml/badge.svg)](https://github.com/PeterkoCZ91/iledcolor-backpack/actions/workflows/ci.yml)
 [![Android 8.0+](https://img.shields.io/badge/Android-8.0%2B%20%28API%2026%29-3DDC84.svg)](https://developer.android.com/about/versions/oreo)
-[![Kotlin](https://img.shields.io/badge/Kotlin-1.9-7F52FF.svg)](https://kotlinlang.org/)
+[![Kotlin](https://img.shields.io/badge/Kotlin-2.3-7F52FF.svg)](https://kotlinlang.org/)
 [![Jetpack Compose](https://img.shields.io/badge/UI-Jetpack%20Compose-4285F4.svg)](https://developer.android.com/jetpack/compose)
 [![License: MIT](https://img.shields.io/badge/license-MIT-green.svg)](LICENSE)
 
@@ -16,9 +16,9 @@ manufacturer app for one job — getting the animation you want onto the panel �
 library, an editor and previews at the connected panel's resolution, a scrolling-text
 generator with prepared texts, and an upload that reports what the panel actually confirmed.
 
-> **Project status:** debug builds only (versionCode 67); there is no store listing or
-> signed release. **Download:** the APK is on the
-> [releases page](https://github.com/PeterkoCZ91/iledcolor-backpack/releases) (pre-release, no
+> **Project status:** signed GitHub releases (current `v68`); there is no store listing.
+> **Download:** the APK is on the
+> [releases page](https://github.com/PeterkoCZ91/iledcolor-backpack/releases) (no
 > login, no API keys inside). GIF upload, several programmes played in turn, joining GIFs, the
 > scrolling text banner, display brightness, screen on/off, the device card and upload
 > history are verified end to end on one backpack. Programme speed/brightness and built-in
@@ -114,11 +114,11 @@ empty: public builds do not include keys, you enter your own.
 ## Quick start
 
 Requirements: a phone with Android 8.0 (API 26) or newer and Bluetooth LE; to build, JDK 17
-and Android SDK Platform 34.
+and Android SDK Platform 37.1.
 
-**Without building:** download the debug APK (`GifPack-v66-debug.apk`) from the
+**Without building:** download the signed APK (`GifPack-v68.apk`) from the
 [releases page](https://github.com/PeterkoCZ91/iledcolor-backpack/releases) (no login needed;
-the SHA-256 is in the release notes). It is a debug build, so it is marked as a pre-release.
+the SHA-256 is attached as `GifPack-v68.apk.sha256`). If you have an earlier debug build installed, uninstall it first: the release is signed with a different key.
 Or take the newest development build: every CI run on `main` publishes a debug APK as the
 `gifpack-debug-<commit>` artifact (open the latest green run under
 [Actions](https://github.com/PeterkoCZ91/iledcolor-backpack/actions/workflows/ci.yml); downloading
@@ -237,10 +237,10 @@ copied); the parts marked verified were checked on real panels.
 animované GIFy a posílá je přes Bluetooth LE do **LED batohu 64 × 64 kompatibilního
 s iledcolor** nebo do panelů **iPixel Color** (`LED_BLE_*`, např. 32 × 32 a 64 × 16).
 
-> **Stav projektu:** zatím jen debug buildy (versionCode 67), bez vydání v obchodě.
+> **Stav projektu:** podepsaná vydání na GitHubu (aktuální `v68`), bez vydání v obchodě.
 > **APK ke stažení** je na stránce
-> [Releases](https://github.com/PeterkoCZ91/iledcolor-backpack/releases) (předběžné vydání, bez
-> přihlášení, bez API klíčů). Nahrání GIFu, střídání více programů, spojování GIFů, běžící text,
+> [Releases](https://github.com/PeterkoCZ91/iledcolor-backpack/releases) (bez
+> přihlášení, bez API klíčů; dřívější debug verzi nejdřív odinstalujte, podpis se liší). Nahrání GIFu, střídání více programů, spojování GIFů, běžící text,
 > jas, zapnutí/vypnutí displeje, karta zařízení a historie nahrávání jsou ověřené na jednom
 > batohu. Rychlost a jas programu a přehrání vestavěných programů jsou implementované a pokryté
 > testy, ale **na panelu zatím neověřené**. Protokol byl zdokumentován z vlastního zařízení

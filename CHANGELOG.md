@@ -1,10 +1,14 @@
 # Changelog
 
 All notable changes to this project are documented here. The format follows
-[Keep a Changelog](https://keepachangelog.com/en/1.1.0/). There are no tagged releases
-yet; debug builds are identified by their `versionCode` (currently 67).
+[Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Releases are tagged `v<versionCode>`; `v68` is the first
+signed release.
 
 ## [Unreleased]
+
+## [v68] — 2026-12-01
+
+First signed release (earlier pre-releases were CI debug builds).
 
 ### Added
 - **Brightness presets** *Dim / Normal / Bright* on the Panel tab: backpack levels 2 / 5 / 10 of 1–10, iPixel 10 / 50 / 100 %. Nothing runs on a timer.
@@ -60,6 +64,7 @@ yet; debug builds are identified by their `versionCode` (currently 67).
 - Experimental *Effect test* diagnostic (buttons 0, 1, 2, 3, 5, 6, 7) that uploads a labelled test GIF with a chosen effect byte. On the tested backpack the byte has no visible effect on GIF items; results in `docs/device-capabilities.md`.
 
 ### Changed
+- **Build toolchain:** Gradle 9.9, Android Gradle Plugin 9.5, Kotlin 2.3 (Compose compiler plugin, KSP 2), Hilt 2.60, Compose BOM 2026.11, Room 2.8, WorkManager 2.12, `compileSdk` 37.1 (`targetSdk` stays 34). Replaces the blocked Dependabot bumps, which could only build together.
 - The iPixel clock-face section (style, 24 h, date, *Show clock*) was removed from the Panel screen: the panel acknowledged the command but drew no clock on the tested 64 × 16 unit. *Send clock* replaces it.
 - Default names of saved GIFs start with `gif_`; Search no longer loads trending results for an empty query.
 - Build and CI: `jvmTarget` 17, the CI and release workflows run more module tests, and log masking also covers prefixed key names.

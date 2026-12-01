@@ -138,7 +138,7 @@ fun CategoriesContent(
                                 isPinned = isPinned,
                                 onClick = { onCategoryClick(category) },
                                 onTogglePin = { onTogglePin(category) },
-                                modifier = Modifier.animateItemPlacement()
+                                modifier = Modifier.animateItem()
                             )
                         }
                     }

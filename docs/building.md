@@ -1,14 +1,14 @@
 # Building
 
 The Android project lives in `BatohManager/` and uses the included Gradle wrapper
-(Gradle 8.7, Android Gradle Plugin 8.2, Kotlin 1.9).
+(Gradle 9.9, Android Gradle Plugin 9.5, Kotlin 2.3 with the Compose compiler plugin, KSP 2 and Hilt 2.60).
 
 ## Requirements
 
 | Tool | Version | Notes |
 | --- | --- | --- |
 | JDK | **17** | Point Gradle at it explicitly (see below). |
-| Android SDK | Platform 34, Build-Tools 34.0.0 | `compileSdk` / `targetSdk` 34, `minSdk` 26. |
+| Android SDK | Platform 37.1, Build-Tools 36 | `compileSdk` 37.1, `targetSdk` 34, `minSdk` 26. Gradle downloads missing platforms if the licences are accepted. |
 | Android Studio | optional | The command line build is the reference. |
 | `adb` | any recent | Only to install the APK or run the smoke harness. |
 
@@ -58,7 +58,7 @@ The full check used before handing over a build adds every module's unit tests:
 
 The debug APK is written to `BatohManager/app/build/outputs/apk/debug/app-debug.apk`. The
 version comes from `app/build.gradle.kts` (`versionCode`, `versionName = "v<versionCode>"`);
-current debug builds are `versionCode 67`.
+the current version is `versionCode 68`.
 
 ## API keys
 
@@ -84,7 +84,7 @@ do not share APKs built with a personal key. Never commit `local.properties`.
 
 ## Installing a debug APK
 
-Tagged debug builds are attached to the [releases](https://github.com/PeterkoCZ91/iledcolor-backpack/releases)
+Tagged releases (signed, see [releasing](releasing.md)) are attached to the [releases](https://github.com/PeterkoCZ91/iledcolor-backpack/releases)
 page (no login needed; the checksum is in the notes). A prebuilt debug APK without API keys is also
 attached to every CI run on `main` as the
 `gifpack-debug-<commit>` artifact (30-day retention, GitHub login required). It is signed with

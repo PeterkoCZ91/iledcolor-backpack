@@ -8,8 +8,8 @@ device captures do not belong here.
 
 ### I want to use the app
 
-1. [Download the APK](https://github.com/PeterkoCZ91/iledcolor-backpack/releases) — a debug build
-   without API keys; no login needed (see the checksum in the release notes).
+1. [Download the APK](https://github.com/PeterkoCZ91/iledcolor-backpack/releases) — a signed build
+   without API keys; no login needed (checksum in `GifPack-v68.apk.sha256`). Uninstall an earlier debug build first.
 2. [User guide](user-guide.md) — the five tabs, search, collection, joining GIFs, editor, scrolling text and
    the Panel tab, step by step.
 3. [Troubleshooting](troubleshooting.md) — Bluetooth permissions, GATT error 133, MTU,

@@ -553,7 +553,7 @@ fun LibraryScreen(
                                         selectedPosition = selection.indexOf(gif.id).let { if (it >= 0) it + 1 else null },
                                         onSend = { onSendGif(gif) },
                                         onEdit = { onEditGif(gif) },
-                                        modifier = Modifier.animateItemPlacement(),
+                                        modifier = Modifier.animateItem(),
                                         diagnosis = diagnosis,
                                         backpackView = backpackView,
                                         onPreviewFailed = { onPreviewFailed(gif) },
