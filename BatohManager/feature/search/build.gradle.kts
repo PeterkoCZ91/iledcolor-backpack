@@ -7,8 +7,11 @@ plugins {
 
 android {
     namespace = "com.batoh.feature.search"
-    compileSdk = 34
-    buildToolsVersion = "34.0.0"
+    compileSdk {
+        version = release(37) {
+            minorApiLevel = 1
+        }
+    }
 
     defaultConfig {
         minSdk = 26
@@ -35,6 +38,7 @@ dependencies {
     implementation(libs.androidx.ui)
     implementation(libs.androidx.compose.animation)
     implementation(libs.androidx.material3)
+    implementation(libs.androidx.material.icons.extended)
     
     implementation(libs.hilt.android)
     ksp(libs.hilt.compiler)

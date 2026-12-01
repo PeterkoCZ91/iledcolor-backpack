@@ -367,7 +367,7 @@ fun SearchScreen(
                                     onSaveGif = { onSaveGif(gif) },
                                     sending = gif.downloadKey() in sendingKeys,
                                     onSendToPanel = { onSendGif(gif) },
-                                    modifier = Modifier.animateItemPlacement()
+                                    modifier = Modifier.animateItem()
                                 )
                             }
                             // Load more footer

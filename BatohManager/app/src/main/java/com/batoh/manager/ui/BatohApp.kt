@@ -57,7 +57,7 @@ fun BatohApp(
         val navController = rememberNavController()
         // MainActivity is singleTop: a deep link to the running instance arrives via onNewIntent,
         // which NavController does not observe on its own (it only reads the launch intent).
-        val activity = androidx.compose.ui.platform.LocalContext.current as? androidx.activity.ComponentActivity
+        val activity = androidx.activity.compose.LocalActivity.current as? androidx.activity.ComponentActivity
         androidx.compose.runtime.DisposableEffect(activity, navController) {
             val listener = androidx.core.util.Consumer<android.content.Intent> { newIntent ->
                 // Only VIEW intents can carry a deep link; share intents are handled by MainActivity.

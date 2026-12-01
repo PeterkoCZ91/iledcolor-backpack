@@ -1,14 +1,14 @@
 # Building
 
 The Android project lives in `BatohManager/` and uses the included Gradle wrapper
-(Gradle 8.7, Android Gradle Plugin 8.2, Kotlin 1.9).
+(Gradle 9.9, Android Gradle Plugin 9.5, Kotlin 2.3 with the Compose compiler plugin, KSP 2 and Hilt 2.60).
 
 ## Requirements
 
 | Tool | Version | Notes |
 | --- | --- | --- |
 | JDK | **17** | Point Gradle at it explicitly (see below). |
-| Android SDK | Platform 34, Build-Tools 34.0.0 | `compileSdk` / `targetSdk` 34, `minSdk` 26. |
+| Android SDK | Platform 37.1, Build-Tools 36 | `compileSdk` 37.1, `targetSdk` 34, `minSdk` 26. Gradle downloads missing platforms if the licences are accepted. |
 | Android Studio | optional | The command line build is the reference. |
 | `adb` | any recent | Only to install the APK or run the smoke harness. |
 

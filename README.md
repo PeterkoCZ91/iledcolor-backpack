@@ -5,7 +5,7 @@ documentation for iledcolor-compatible 64 × 64 LED backpacks and iPixel Color L
 
 [![CI](https://github.com/PeterkoCZ91/iledcolor-backpack/actions/workflows/ci.yml/badge.svg)](https://github.com/PeterkoCZ91/iledcolor-backpack/actions/workflows/ci.yml)
 [![Android 8.0+](https://img.shields.io/badge/Android-8.0%2B%20%28API%2026%29-3DDC84.svg)](https://developer.android.com/about/versions/oreo)
-[![Kotlin](https://img.shields.io/badge/Kotlin-1.9-7F52FF.svg)](https://kotlinlang.org/)
+[![Kotlin](https://img.shields.io/badge/Kotlin-2.3-7F52FF.svg)](https://kotlinlang.org/)
 [![Jetpack Compose](https://img.shields.io/badge/UI-Jetpack%20Compose-4285F4.svg)](https://developer.android.com/jetpack/compose)
 [![License: MIT](https://img.shields.io/badge/license-MIT-green.svg)](LICENSE)
 
@@ -114,7 +114,7 @@ empty: public builds do not include keys, you enter your own.
 ## Quick start
 
 Requirements: a phone with Android 8.0 (API 26) or newer and Bluetooth LE; to build, JDK 17
-and Android SDK Platform 34.
+and Android SDK Platform 37.1.
 
 **Without building:** download the debug APK (`GifPack-v66-debug.apk`) from the
 [releases page](https://github.com/PeterkoCZ91/iledcolor-backpack/releases) (no login needed;

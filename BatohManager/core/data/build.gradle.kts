@@ -16,8 +16,11 @@ plugins {
 
 android {
     namespace = "com.batoh.core.data"
-    compileSdk = 34
-    buildToolsVersion = "34.0.0"
+    compileSdk {
+        version = release(37) {
+            minorApiLevel = 1
+        }
+    }
 
     buildTypes {
         release {

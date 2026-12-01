@@ -5,7 +5,11 @@ plugins {
 
 android {
     namespace = "com.batoh.core.ui" // Shared UI components / Design System
-    compileSdk = 34
+    compileSdk {
+        version = release(37) {
+            minorApiLevel = 1
+        }
+    }
 
     defaultConfig {
         minSdk = 26
