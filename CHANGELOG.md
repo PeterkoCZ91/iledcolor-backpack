@@ -1,10 +1,14 @@
 # Changelog
 
 All notable changes to this project are documented here. The format follows
-[Keep a Changelog](https://keepachangelog.com/en/1.1.0/). There are no tagged releases
-yet; debug builds are identified by their `versionCode` (currently 67).
+[Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Releases are tagged `v<versionCode>`; `v68` is the first
+signed release.
 
 ## [Unreleased]
+
+## [v68] — 2026-12-01
+
+First signed release (earlier pre-releases were CI debug builds).
 
 ### Added
 - **Brightness presets** *Dim / Normal / Bright* on the Panel tab: backpack levels 2 / 5 / 10 of 1–10, iPixel 10 / 50 / 100 %. Nothing runs on a timer.
