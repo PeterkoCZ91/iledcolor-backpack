@@ -34,6 +34,15 @@ object BackpackFrame {
         return checksum == checksum16(frame, 9)
     }
 
+    /** Chunk index and status of a validated data ACK (`54 00 00 05 idx32 status cs16`), or null for anything else. */
+    fun parseDataAck(frame: ByteArray): Pair<Int, Int>? {
+        if (!isValidNotification(frame) || (frame[1].toInt() and 0xFF) != CMD_DATA || frame.size < 11) return null
+        val index = ((frame[4].toInt() and 0xFF) shl 24) or
+            ((frame[5].toInt() and 0xFF) shl 16) or
+            ((frame[6].toInt() and 0xFF) shl 8) or (frame[7].toInt() and 0xFF)
+        return index to (frame[8].toInt() and 0xFF)
+    }
+
     /** Per-frame overhead of a data chunk: 54 00 len16 idx32 chunkLen16 cs16 = 12 B; plus 13 B ATT/app margin. */
     private const val CHUNK_MTU_OVERHEAD = 25
 

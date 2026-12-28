@@ -74,4 +74,10 @@ class GattRetryPolicyTest {
         policy.reset()
         assertFalse(policy.isCurrent(retry.token))
     }
+
+    @Test fun status133And62ShareOneRetryBudget() {
+        val policy = GattRetryPolicy()
+        assertNotNull(policy.onDisconnected(133, Phase.CONNECTING))
+        assertNull(policy.onDisconnected(62, Phase.CONNECTING))
+    }
 }

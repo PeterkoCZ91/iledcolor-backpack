@@ -54,6 +54,9 @@ data class UploadState(
     val multi: MultiPanelProgress? = null
 )
 
+/** Whether cancelling in this stage leaves partial data on the panel, so the link has to be reset. */
+internal fun UploadStage.cancelResetsLink(): Boolean = this == UploadStage.Sending || this == UploadStage.Finishing
+
 /** Stage update of the running upload; the multi-panel block survives only inside a "send to all" run, never into another upload. */
 internal fun UploadState.withStage(
     stage: UploadStage, progress: Float, message: String?, failure: UploadFailure?, multiRunActive: Boolean
@@ -332,7 +335,7 @@ class BackpackTransferManager @Inject constructor(
     fun cancelUpload() {
         if (!uploadOperation.isOccupied) return
         userCancelledUpload = true
-        val sending = _uploadState.value.stage in setOf(UploadStage.Sending, UploadStage.Finishing)
+        val sending = _uploadState.value.stage.cancelResetsLink()
         uploadOperation.cancel(CancellationException("Upload cancelled by the user"))
         // No verified protocol abort exists; reset the connection after partial data.
         if (sending) bluetoothManager.disconnect()
@@ -1058,14 +1061,17 @@ class BackpackTransferManager @Inject constructor(
         if (BackpackFrame.chunkLength(mtu) < 64) throw UploadFailureException(UploadFailure.MtuTooSmall(mtu))
         val packets = BackpackFrame.dataChunks(payload, mtu)
         val startedAt = SystemClock.elapsedRealtime()
-        if (window > 1) sendChunksPipelined(packets, window, itemIndex, itemCount) else
-        for ((index, packet) in packets.withIndex()) {
-            bluetoothManager.resetAckState()
-            val written = bluetoothManager.writeDataSuspend(packet)
-            val acked = written && withTimeoutOrNull(2000) { bluetoothManager.lastAckIndex.first { it == index } } != null
-            chunkFailure(index, packets.size, written, acked, bluetoothManager.lastAckStatus)
-                ?.let { throw UploadFailureException(it) }
-            updateUpload(UploadStage.Sending, (itemIndex + (index + 1).toFloat() / packets.size) / itemCount)
+        BackpackChunkSender(
+            write = { bluetoothManager.writeDataSuspend(it) },
+            resetAckState = bluetoothManager::resetAckState,
+            lastAckIndex = bluetoothManager.lastAckIndex,
+            lastAckStatus = { bluetoothManager.lastAckStatus },
+            ackEvents = bluetoothManager.ackEvents,
+            disconnect = bluetoothManager::disconnect,
+            now = SystemClock::elapsedRealtime,
+            onDuplicateAck = { Log.w("BackpackBLE", "Duplicate ACK for chunk $it") },
+        ).send(packets, window) { chunks ->
+            updateUpload(UploadStage.Sending, (itemIndex + chunks.toFloat() / packets.size) / itemCount)
         }
         val summary = "Chunks: ${packets.size} in ${SystemClock.elapsedRealtime() - startedAt} ms (window $window)"
         Log.i("BackpackBLE", summary)
@@ -1073,52 +1079,5 @@ class BackpackTransferManager @Inject constructor(
         updateUpload(UploadStage.Finishing, (itemIndex + 1).toFloat() / itemCount)
         endFailure(bluetoothManager.sendCommand(BackpackFrame.end(), charUuid = BluetoothLeManager.CHAR_DATA_UUID))
             ?.let { throw UploadFailureException(it) }
-    }
-
-    /**
-     * Sends chunks with up to [window] unacknowledged. ACKs must arrive in order with status 1 (a gap or any other status aborts, a repeat is ignored), and 2 s without a new ACK is a stall. Any failure closes the link so
-     * that late ACKs of in-flight chunks cannot leak into the next transfer.
-     */
-    private suspend fun sendChunksPipelined(packets: List<ByteArray>, window: Int, itemIndex: Int, itemCount: Int) = coroutineScope {
-        val total = packets.size
-        val acked = java.util.concurrent.atomic.AtomicInteger(0)
-        val lastAckAt = java.util.concurrent.atomic.AtomicLong(SystemClock.elapsedRealtime())
-        val rejected = java.util.concurrent.atomic.AtomicReference<UploadFailure?>(null)
-        val collector = launch(start = CoroutineStart.UNDISPATCHED) {
-            bluetoothManager.ackEvents.collect { (index, status) ->
-                val expected = acked.get()
-                when {
-                    status != 1 || index > expected -> rejected.compareAndSet(null, UploadFailure.ChunkRejected(index, total, status))
-                    // The firmware sometimes repeats an ACK; a repeat of an already confirmed chunk is harmless.
-                    index < expected -> Log.w("BackpackBLE", "Duplicate ACK for chunk $index")
-                    else -> {
-                        acked.incrementAndGet()
-                        lastAckAt.set(SystemClock.elapsedRealtime())
-                    }
-                }
-            }
-        }
-        // Suspends until [done] holds; fails on a rejected ACK or when no ACK arrived for 2 s.
-        suspend fun await(done: () -> Boolean) {
-            while (!done()) {
-                rejected.get()?.let { throw UploadFailureException(it) }
-                if (SystemClock.elapsedRealtime() - lastAckAt.get() > 2000) throw UploadFailureException(UploadFailure.ChunkTimeout(acked.get(), total))
-                delay(2)
-            }
-            rejected.get()?.let { throw UploadFailureException(it) }
-        }
-        try {
-            for ((index, packet) in packets.withIndex()) {
-                await { index - acked.get() < window }
-                if (!bluetoothManager.writeDataSuspend(packet)) throw UploadFailureException(UploadFailure.ChunkWriteFailed(index, total))
-                updateUpload(UploadStage.Sending, (itemIndex + acked.get().toFloat() / total) / itemCount)
-            }
-            await { acked.get() >= total }
-        } catch (e: Exception) {
-            if (e !is CancellationException) bluetoothManager.disconnect()
-            throw e
-        } finally {
-            collector.cancel()
-        }
     }
 }

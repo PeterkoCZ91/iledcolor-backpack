@@ -989,14 +989,10 @@ class BluetoothLeManager @Inject constructor(
         }
 
         if (sourceChar != NOTIFY_UUID || !BackpackFrame.isValidNotification(data)) return
-        val cmd = data[1].toInt() and 0xFF
-        if (cmd == 0x00 && data.size >= 11) {
-            val index = ((data[4].toInt() and 0xFF) shl 24) or
-                ((data[5].toInt() and 0xFF) shl 16) or
-                ((data[6].toInt() and 0xFF) shl 8) or (data[7].toInt() and 0xFF)
-            lastAckStatus = data[8].toInt() and 0xFF
+        BackpackFrame.parseDataAck(data)?.let { (index, status) ->
+            lastAckStatus = status
             _lastAckIndex.value = index
-            _ackEvents.tryEmit(index to lastAckStatus)
+            _ackEvents.tryEmit(index to status)
         }
         // Match only validated A953 responses and the requested opcode. Auth/data/ready
         // events cannot acknowledge an unrelated settings command.
