@@ -4,16 +4,20 @@ import argparse
 import base64
 import datetime
 import json
+import os
 import random
 from pathlib import Path
 import re
+import signal
 import subprocess
 import sys
 import time
 import uuid
 import xml.etree.ElementTree as ET
 
-PACKAGE = "io.github.peterkocz91.gifpack"
+DEFAULT_PACKAGE = "io.github.peterkocz91.gifpack"
+# Read at import, so the scripts that import this module target the same package.
+PACKAGE = os.environ.get("SMOKE_PACKAGE") or DEFAULT_PACKAGE
 # Kotlin namespace of the launcher activity (differs from the application id)
 ACTIVITY = "com.batoh.manager.MainActivity"
 ROOT = Path(__file__).resolve().parent.parent
@@ -27,6 +31,27 @@ MALFORMED_GIF = bytes.fromhex(
     "47494638396140004000800000ff00000000ff2c000000004000400000ffff00"
 )
 DETAIL_ERROR = "GIF se nepodařilo zobrazit. Soubor může být poškozený; zkus ho stáhnout znovu."
+
+
+class SmokeError(RuntimeError):
+    """A failure described by the harness itself, safe to persist in a report.
+
+    The message must never contain ADB output, a serial number, a file path or user data.
+    """
+
+
+def say(text, file=None):
+    """Print, but never let a closed terminal interrupt the run or its cleanup."""
+    try:
+        print(text, file=file or sys.stdout, flush=True)
+    except OSError:
+        pass
+
+
+def unique_gif(token):
+    """VALID_GIF with a comment block, so the panel cannot answer "already present" instead of taking the upload."""
+    comment = token.encode("ascii")
+    return VALID_GIF[:-1] + b"\x21\xfe" + bytes([len(comment)]) + comment + b"\x00;"
 
 
 def make_cancel_gif(seed):
@@ -159,6 +184,9 @@ class Smoke:
         self.dump_path = f"/sdcard/batoh-smoke-{int(time.time())}.xml"
         self.log_since = None
         self.fixture_uris = []
+        # Generated titles whose MediaStore insert started but whose URI is not registered yet.
+        self.pending_titles = []
+        self.grant_media_permission = False
         self.current_step = "initializing"
 
     def adb(self, *args, timeout=30, attempts=3):
@@ -169,12 +197,12 @@ class Smoke:
             if "more than one device" in result.stderr:
                 # A second transport (e.g. wireless ADB of the same phone) appeared mid-run.
                 # Retrying cannot help; the caller must pass a serial or set ANDROID_SERIAL.
-                raise RuntimeError("More than one ADB device: pass a serial or set ANDROID_SERIAL")
+                raise SmokeError("More than one ADB device: pass a serial or set ANDROID_SERIAL")
             # Transient transport hiccups (reconnects, offline flaps) are retried briefly.
             if attempt + 1 < attempts:
                 time.sleep(1.0)
         # Do not include arbitrary device output, serials, paths or credentials in reports.
-        raise RuntimeError(f"ADB operation failed: {args[0]}")
+        raise SmokeError(f"ADB operation failed: {args[0]}")
 
     def record(self, name, status="passed", detail=None):
         self.current_step = name
@@ -182,7 +210,7 @@ class Smoke:
         if detail:
             entry["detail"] = detail
         self.checks.append(entry)
-        print(f"{datetime.datetime.now().strftime('%H:%M:%S')} {status}: {name}", flush=True)
+        say(f"{datetime.datetime.now().strftime('%H:%M:%S')} {status}: {name}")
 
     def tree(self):
         self.adb("shell", "rm", "-f", self.dump_path)
@@ -208,7 +236,7 @@ class Smoke:
         for label in (czech, english):
             if label in labels or any(item.startswith(label + ",") for item in labels):
                 return label
-        raise RuntimeError("Expected localized control is missing")
+        raise SmokeError("Expected localized control is missing")
 
     def wait(self, predicate, description, timeout=20):
         self.current_step = description
@@ -223,10 +251,22 @@ class Smoke:
             except (ET.ParseError, subprocess.TimeoutExpired):
                 pass
             if time.monotonic() >= next_notice:
-                print("Still checking the phone UI…", flush=True)
+                say("Still checking the phone UI…")
                 next_notice += 10
             time.sleep(0.4)
-        raise RuntimeError(f"UI timeout: {description} (unlock phone and handle permission dialogs manually)")
+        raise SmokeError(f"UI timeout: {description} (unlock phone and handle permission dialogs manually)")
+
+    def settled_tree(self, description="app screen", timeout=20):
+        """A hierarchy showing the app; unlike tree(), retries failed dumps and screen transitions."""
+        return self.wait(lambda _: True, description, timeout)
+
+    def wait_key(self, key):
+        """Wait until the control [key] from UI_LABELS is shown; returns (hierarchy, shown label)."""
+        texts = UI_LABELS[key]
+        tree = self.wait(lambda tree: any(node.get("package") == PACKAGE and self.matches_label(node, label)
+                                          for node in tree.iter("node") for label in texts),
+                         " / ".join(texts))
+        return tree, self.localized_label(self.labels(tree), *texts)
 
     def see(self, label, timeout=20):
         return self.wait(
@@ -243,7 +283,7 @@ class Smoke:
 
     def click_key(self, key):
         """Tap the control whose text is [key] from UI_LABELS, in whichever language is shown."""
-        self.click(self.localized_label(self.labels(self.tree()), *UI_LABELS[key]))
+        self.click(self.wait_key(key)[1])
 
     def see_any(self, labels, timeout=20):
         """Wait until any of [labels] (the same text in several languages) is on screen."""
@@ -261,7 +301,7 @@ class Smoke:
         for node in matching_nodes:
             if self.tap_node(tree, node):
                 return
-        raise RuntimeError(f"No enabled app control: {label}")
+        raise SmokeError(f"No enabled app control: {label}")
 
     @staticmethod
     def clickable_node(tree, node):
@@ -296,7 +336,7 @@ class Smoke:
             if len(candidates) == 1 and self.tap_node(tree, candidates[0]):
                 return
             node = parents[node]
-        raise RuntimeError("Could not identify send button belonging to the valid fixture card")
+        raise SmokeError("Could not identify send button belonging to the valid fixture card")
 
     def screen_size(self):
         if not hasattr(self, "_screen_size"):
@@ -309,10 +349,20 @@ class Smoke:
         self.adb("shell", "input", "swipe", str(width // 2), str(int(height * 0.75)),
                  str(width // 2), str(int(height * 0.3)))
 
+    def read_panel_state(self, attempts=6):
+        """Collect labels while scrolling: on tall screens brightness and display sit below the fold."""
+        seen = []
+        for _ in range(attempts):
+            seen += self.labels(self.settled_tree("backpack display state response"))
+            if backpack_panel_state(seen) is not None:
+                return seen
+            self.swipe_up()
+        raise SmokeError("UI timeout: backpack display state response")
+
     def scroll_to(self, label, attempts=6):
         """Scroll a list down until a control with [label] is on screen; returns that hierarchy."""
         for _ in range(attempts):
-            tree = self.tree()
+            tree = self.settled_tree("scrolling to " + label)
             if any(node.get("package") == PACKAGE and self.matches_label(node, label)
                    for node in tree.iter("node")):
                 return tree
@@ -321,9 +371,7 @@ class Smoke:
 
     def tab(self, key):
         """Tap a bottom-bar tab by its label in whichever language is currently shown."""
-        czech, english = UI_LABELS[key]
-        tree = self.tree()
-        label = self.localized_label(self.labels(tree), czech, english)
+        tree, label = self.wait_key(key)
         if self.tab_is_selected(tree, label):
             return label  # the active tab is not exposed as clickable; nothing to do
         self.click(label)
@@ -360,52 +408,63 @@ class Smoke:
         logs = self.adb("logcat", "-b", "crash", "-d", "-v", "threadtime", "-T", self.log_since)
         # Crash buffer contains complete Java/native crash blocks; package identity narrows failures.
         if PACKAGE in logs and re.search(r"FATAL EXCEPTION|Fatal signal|>>>.*" + re.escape(PACKAGE) + r".*<<<", logs):
-            raise RuntimeError("Application Java/native crash recorded during this smoke run")
-        if not self.adb("shell", "pidof", PACKAGE).strip():
-            raise RuntimeError("Application process disappeared during smoke run")
+            raise SmokeError("Application Java/native crash recorded during this smoke run")
+        if not self.adb("shell", "pidof", PACKAGE, "||", "true").strip():
+            raise SmokeError("Application process disappeared during smoke run")
         self.record("no Java/native fatal crash during run")
 
     def seed_fixtures(self, metadata, cancel_upload=False):
         sdk = int(self.adb("shell", "getprop", "ro.build.version.sdk").strip())
+        if sdk < 29:
+            raise SmokeError("--fixtures MediaStore seeding requires Android 10 or newer")
         permission = "READ_MEDIA_IMAGES" if sdk >= 33 else "READ_EXTERNAL_STORAGE"
         if not re.search(r"android\.permission\." + permission + r":\s*granted=true", metadata):
-            raise RuntimeError("--fixtures requires full image read permission; grant it manually in app settings, then retry")
-        if sdk < 29:
-            raise RuntimeError("--fixtures MediaStore seeding requires Android 10 or newer")
+            if not self.grant_media_permission:
+                raise SmokeError("--fixtures requires full image read permission (a fresh install does not have it); "
+                                 "grant it in app settings or pass --grant-media-permission")
+            self.adb("shell", "pm", "grant", PACKAGE, "android.permission." + permission)
+            self.record("image read permission granted to the app (stays granted)", detail=permission)
         prefix = "BatohSmoke_" + uuid.uuid4().hex[:12]
         fixtures = []
-        fixtures_to_seed = [("valid", VALID_GIF), ("malformed", MALFORMED_GIF)]
+        fixtures_to_seed = [("valid", unique_gif(prefix[-12:])), ("malformed", MALFORMED_GIF)]
         if cancel_upload:
             fixtures_to_seed.append(("cancel", make_cancel_gif(int(prefix[-12:], 16))))
         for suffix, data in fixtures_to_seed:
             title = prefix + "_" + suffix + ".gif"
+            self.pending_titles.append(title)
+            # Never retried: a second insert would leave an extra row behind.
             output = self.adb("shell", "content", "insert", "--uri", "content://media/external/images/media",
                               "--bind", "_display_name:s:" + title, "--bind", "mime_type:s:image/gif",
-                              "--bind", "relative_path:s:Pictures/GifPack", "--bind", "is_pending:i:1")
+                              "--bind", "relative_path:s:Pictures/GifPack", "--bind", "is_pending:i:1", attempts=1)
             match = re.search(r"content://media/[^\s]+/\d+", output)
             if match:
                 uri = match.group(0)
             else:
                 # Android 16's content CLI does not print insert's returned URI.
                 # Match only this generated name, including unpublished pending rows.
-                rows = self.adb("shell", "content", "query", "--uri",
-                                "content://media/external/images/media?includePending=1",
-                                "--projection", "_id", "--where", f"\"_display_name = '{title}'\"")
-                ids = re.findall(r"\b_id=(\d+)\b", rows)
-                if len(ids) != 1:
-                    raise RuntimeError("MediaStore fixture insert could not be verified")
-                uri = "content://media/external/images/media/" + ids[0]
+                uris = self.titled_rows(title)
+                if len(uris) != 1:
+                    raise SmokeError("MediaStore fixture insert could not be verified")
+                uri = uris[0]
             # Register each exact URI immediately, even if the subsequent write fails.
             self.fixture_uris.append(uri)
+            self.pending_titles.remove(title)
             result = subprocess.run(self.base + ["shell", "content", "write", "--uri", uri],
                                     input=data, capture_output=True, timeout=30)
             write_output = result.stdout + result.stderr
             if result.returncode or b"Error" in write_output or b"Exception" in write_output:
-                raise RuntimeError("MediaStore fixture write failed")
+                raise SmokeError("MediaStore fixture write failed")
             self.adb("shell", "content", "update", "--uri", uri, "--bind", "is_pending:i:0")
             fixtures.append((title, suffix))
         self.record(f"{len(fixtures)} isolated MediaStore fixtures inserted")
         return fixtures
+
+    def titled_rows(self, title):
+        """URIs of the rows, pending ones included, with exactly this generated display name."""
+        rows = self.adb("shell", "content", "query", "--uri",
+                        "content://media/external/images/media?includePending=1",
+                        "--projection", "_id", "--where", f"\"_display_name = '{title}'\"")
+        return ["content://media/external/images/media/" + row_id for row_id in re.findall(r"\b_id=(\d+)\b", rows)]
 
     def fixture_checks(self, fixtures):
         # Newest library rows are the two fixtures; no share/upload/send control is clicked.
@@ -416,9 +475,9 @@ class Smoke:
                 self.wait(lambda tree: any(label in self.labels(tree) for label in
                                            ("Náhled GIFu načten", "GIF preview loaded")),
                           "valid GIF preview loaded")
-                if any(label in self.labels(self.tree()) for label in
+                if any(label in self.labels(self.settled_tree(self.current_step)) for label in
                        (DETAIL_ERROR, "Could not display the GIF. The file may be damaged; try downloading it again.")):
-                    raise RuntimeError("Valid fixture failed to decode")
+                    raise SmokeError("Valid fixture failed to decode")
                 self.record("valid 64x64 GIF detail decode completes")
             else:
                 # Broken library items open the removal dialog with the reason (since v50). The harness
@@ -429,7 +488,7 @@ class Smoke:
                 self.wait(lambda tree: any(label in self.labels(tree) for label in
                                            UI_LABELS["library_problem_corrupt"]),
                           "malformed GIF friendly reason")
-                self.click(self.localized_label(self.labels(self.tree()), "Zrušit", "Cancel"))
+                self.click(self.localized_label(self.labels(self.settled_tree(self.current_step)), "Zrušit", "Cancel"))
                 self.record("malformed GIF shows friendly reason and removal is cancelled")
             self.crash_check()
             # A broken item opens only a dialog (already cancelled above): Back would leave the library.
@@ -441,6 +500,12 @@ class Smoke:
 
     def cleanup_fixtures(self):
         failed = False
+        # An insert that failed or could not be verified may still have created its row.
+        for title in self.pending_titles:
+            try:
+                self.fixture_uris.extend(uri for uri in self.titled_rows(title) if uri not in self.fixture_uris)
+            except (RuntimeError, subprocess.SubprocessError, OSError):
+                failed = True
         for uri in self.fixture_uris:
             try:
                 self.adb("shell", "content", "delete", "--uri", uri)
@@ -450,7 +515,7 @@ class Smoke:
                     failed = True
             except (RuntimeError, subprocess.SubprocessError, OSError):
                 failed = True
-        if self.fixture_uris:
+        if self.fixture_uris or failed:
             self.record("cleanup only this run's inserted fixture URIs", "failed" if failed else "passed")
         return not failed
 
@@ -462,7 +527,7 @@ class Smoke:
         """
         connected = ("Panel připojen", "Panel connected")
         self.tab("navigation_panel")
-        if not any(label in connected for label in self.labels(self.tree())):
+        if not any(label in connected for label in self.labels(self.settled_tree("panel screen"))):
             self.click("Připojit panel" if language == "cs" else "Connect panel")
         self.see_any(connected, timeout=45)
         self.record("panel connected for the real upload")
@@ -513,7 +578,7 @@ class Smoke:
         # Names contain only our generated ASCII UUID prefix, never arbitrary user input.
         prefix = title.removesuffix(".gif") + "_"
         if not re.fullmatch(r"BatohSmoke_[0-9a-f]+_(valid|malformed)_", prefix):
-            raise RuntimeError("Unexpected fixture prefix")
+            raise SmokeError("Unexpected fixture prefix")
         output = self.adb("shell", "content", "query", "--uri", "content://media/external/images/media",
                           "--projection", "_id:_display_name", "--where", f'"_display_name LIKE \'{prefix}%\'"')
         return set("content://media/external/images/media/" + match.group(1)
@@ -536,7 +601,8 @@ class Smoke:
                     send_states = ("Příprava GIFu…", "Preparing GIF…", "Připojování panelu…",
                                    "Connecting to panel…", "Odesílání:", "Uploading:",
                                    "Hotovo — obrázek je v panelu", "Done — image is on the panel",
-                                   "Nahrávání selhalo", "Upload failed")
+                                   "Nahrávání selhalo", "Upload failed",
+                                   "Tento GIF už v panelu je", "This GIF is already on the panel")
                     self.wait(lambda tree: any(label in self.labels(tree) for label in UI_LABELS["send_target_title"])
                               or any(label.startswith(send_states) for label in self.labels(tree)),
                               "shared GIF reaches target choice or upload state", timeout=30)
@@ -551,11 +617,11 @@ class Smoke:
                 # Track own copied rows before any assertion so failures still clean them up.
                 self.fixture_uris.extend(sorted(added))
             if kind == "valid" and len(added) != 1:
-                raise RuntimeError("Valid import did not create exactly one own library copy")
+                raise SmokeError("Valid import did not create exactly one own library copy")
             if kind == "malformed" and added:
-                raise RuntimeError("Malformed import unexpectedly copied data into the library")
+                raise SmokeError("Malformed import unexpectedly copied data into the library")
             self.crash_check()
-            if kind == "valid" and any(label in self.labels(self.tree()) for label in UI_LABELS["send_target_title"]):
+            if kind == "valid" and any(label in self.labels(self.settled_tree(self.current_step)) for label in UI_LABELS["send_target_title"]):
                 self.back()  # Dismiss only the target sheet, if it opened.
             # Close the persistent status banner through its app-labelled action.
             self.click_key("common_close")
@@ -568,30 +634,35 @@ class Smoke:
             cancel_upload=False, locale_sweep=False):
         try:
             state = self.adb("get-state", attempts=1).strip()
-        except RuntimeError:
+        except SmokeError as error:
+            if "More than one" in str(error):
+                raise
             state = "none"
         if state != "device":
-            raise RuntimeError("No usable ADB device (state: %s): connect the phone, unlock it, accept the "
+            state = state if state in ("none", "offline", "unauthorized", "bootloader", "recovery") else "unknown"
+            raise SmokeError("No usable ADB device (state: %s): connect the phone, unlock it, accept the "
                                "USB debugging prompt and pass --serial or set ANDROID_SERIAL" % state)
         if apk:
             output = self.adb("install", "-r", str(apk), timeout=120)
             if "Success" not in output:
-                raise RuntimeError("APK update install failed")
+                raise SmokeError("APK update install failed")
             self.record("APK installed as update, data retained")
         metadata = self.adb("shell", "dumpsys", "package", PACKAGE)
         name = re.search(r"versionName=(\S+)", metadata)
         code = re.search(r"versionCode=(\d+)", metadata)
         if not name or not code:
-            raise RuntimeError("Package/version metadata unavailable")
+            raise SmokeError("Package/version metadata unavailable: is the target package installed? (see --package)")
         version = f"{name.group(1)} ({code.group(1)})"
         seeded = self.seed_fixtures(metadata, cancel_upload) if fixtures else []
         self.log_since = self.adb("shell", "date '+%m-%d %H:%M:%S.000'").strip()
         # Start from a known disconnected session; never clear data or uninstall.
         self.adb("shell", "am", "force-stop", PACKAGE)
         self.adb("shell", "am", "start", "-n", PACKAGE + "/" + ACTIVITY)
-        labels = self.labels(self.tree())
-        home = self.localized_label(labels, "Domů", "Home")
+        # The first screen can take a while after a cold start.
+        home = self.wait_key("navigation_home")[1]
         language = "cs" if home == "Domů" else "en"
+        if language != "cs" and (hardware or upload or cancel_upload):
+            raise SmokeError("--hardware, --upload and --cancel-upload need the app in Czech")
         more = ui("navigation_more", language)
         library = ui("navigation_library", language)
         backpack = ui("navigation_panel", language)
@@ -631,9 +702,9 @@ class Smoke:
         tree = self.see(send_label)
         labels = self.labels(tree)
         if any(re.search(r"rotac|zrcadl|Hardcoded MAC|Target:", label, re.I) for label in labels):
-            raise RuntimeError("Removed experimental controls remain visible")
+            raise SmokeError("Removed experimental controls remain visible")
         if any(label in labels for label in ("Skrýt diagnostiku", "Hide diagnostics")):
-            raise RuntimeError("Diagnostics are expanded by default")
+            raise SmokeError("Diagnostics are expanded by default")
         self.record("backpack UI has one send button and collapsed diagnostics")
         self.click(send_label)
         self.see_any(UI_LABELS["send_source_title"])
@@ -645,22 +716,20 @@ class Smoke:
         self.see(send_label)
         self.record("picker cancels without selecting or uploading")
         if hardware:
-            if "Panel připojen" not in self.labels(self.tree()):
+            if "Panel připojen" not in self.labels(self.settled_tree("panel screen")):
                 self.click("Připojit panel")
             self.see("Panel připojen", timeout=40)
-            state_tree = self.wait(
-                lambda tree: backpack_panel_state(self.labels(tree)) is not None,
-                "backpack display state response", timeout=15)
-            state_labels = self.labels(state_tree)
+            state_labels = self.read_panel_state()
             panel_state = backpack_panel_state(state_labels)
             if has_backpack_command_error(state_labels):
-                raise RuntimeError("Clock sync or display state command failed")
+                raise SmokeError("Clock sync or display state command failed")
             self.record("clock sync and display state query completed",
                         detail=f"brightness={panel_state[0]}/10; {panel_state[1]}")
             # Since v63 the clear action lives in the collapsed "Advanced" section.
-            if "Smazat obsah batohu" not in self.labels(self.tree()):
+            if "Smazat obsah batohu" not in self.labels(self.settled_tree("panel controls")):
                 self.scroll_to("Pokročilé")
                 self.click("Pokročilé")
+                self.scroll_to("Smazat obsah batohu")
             self.click("Smazat obsah batohu")
             self.see("Smazat obsah batohu?")
             self.wait(lambda tree: any("GIFy v knihovně telefonu zůstanou zachované" in label
@@ -695,8 +764,9 @@ class Smoke:
         settings_tree = self.open_language_settings()
         original_language = selected_app_language(settings_tree)
         if original_language not in {"system", "cs", "en"}:
-            raise RuntimeError("Could not determine app language to restore after locale sweep")
+            raise SmokeError("Could not determine app language to restore after locale sweep")
         original_home_label = "Home" if "Home" in self.labels(settings_tree) else "Domů"
+        completed = False
         try:
             for language, chip in (("en", "English"), ("cs", "Čeština")):
                 # The selected chip is not clickable, so only switch when another language is active.
@@ -705,8 +775,24 @@ class Smoke:
                 self.see(ui("more_section_tools", language), timeout=30)
                 self.record(f"{ {'en': 'English', 'cs': 'Czech'}[language] } More screen opens")
                 self.walk_main_screens(language, fixtures)
+            completed = True
         finally:
+            if completed:
+                self.restore_app_language(original_language, original_home_label)
+            else:
+                self.restore_language_after_failure(original_language, original_home_label)
+
+    def restore_language_after_failure(self, original_language, original_home_label):
+        """Best effort from any screen; must not replace the failure that is already propagating."""
+        failed_step = self.current_step
+        try:
+            # The failure may have left a screen without the tab bar: start from the top again.
+            self.adb("shell", "am", "force-stop", PACKAGE)
+            self.adb("shell", "am", "start", "-n", PACKAGE + "/" + ACTIVITY)
             self.restore_app_language(original_language, original_home_label)
+        except (RuntimeError, subprocess.SubprocessError, OSError, ET.ParseError):
+            self.record("restore original app language (set it by hand)", "failed", original_language)
+        self.current_step = failed_step
 
     def walk_main_screens(self, language, fixtures):
         """Visit the tabs and the editor in one language; the harness is on a screen with the tab bar."""
@@ -756,7 +842,28 @@ class Smoke:
         self.record("Original app language restored", detail=original_language)
 
 
+def interrupt_on_termination():
+    """Turn SIGTERM and a closed terminal into KeyboardInterrupt, so that cleanup still runs.
+
+    Returns the replaced handlers.
+    """
+    numbers = [getattr(signal, name) for name in ("SIGTERM", "SIGHUP") if hasattr(signal, name)]
+    # An ignored signal (nohup) stays ignored.
+    previous = {number: signal.getsignal(number) for number in numbers
+                if signal.getsignal(number) not in (signal.SIG_IGN, None)}
+
+    def interrupt(*_):
+        for number in previous:
+            signal.signal(number, signal.SIG_IGN)  # do not interrupt the cleanup itself
+        raise KeyboardInterrupt
+
+    for number in previous:
+        signal.signal(number, interrupt)
+    return previous
+
+
 def main():
+    global PACKAGE
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--serial", help="ADB serial; omit with exactly one connected phone")
     parser.add_argument("--apk", type=Path, help="Update-install an APK using adb install -r")
@@ -767,51 +874,70 @@ def main():
     parser.add_argument("--locale-sweep", action="store_true", help="Visit English app screens, then restore the selected app language")
     parser.add_argument("--import", dest="imports", action="store_true", help="Requires --fixtures: test cold/warm ACTION_SEND valid and invalid import; clean only own copies")
     parser.add_argument("--output", type=Path, default=ROOT / "artifacts" / "apk-smoke", help="Report directory (local, ignored by Git)")
+    parser.add_argument("--package", default=PACKAGE,
+                        help="Application id under test (default: SMOKE_PACKAGE or %(default)s)")
+    parser.add_argument("--grant-media-permission", action="store_true",
+                        help="Requires --fixtures: grant the app image read access if missing; it stays granted")
     args = parser.parse_args()
+    if not re.fullmatch(r"[A-Za-z]\w*(\.[A-Za-z]\w*)+", args.package, re.ASCII):
+        parser.error("--package / SMOKE_PACKAGE is not a valid application id")
+    if args.grant_media_permission and not args.fixtures:
+        parser.error("--grant-media-permission requires --fixtures")
+    PACKAGE = args.package
     if (args.upload or args.cancel_upload) and not args.fixtures:
         parser.error("--upload and --cancel-upload require --fixtures")
     if args.imports and not args.fixtures:
         parser.error("--import requires --fixtures")
     smoke = Smoke(args.serial)
-    report = {"started_utc": datetime.datetime.now(datetime.timezone.utc).isoformat(), "hardware_enabled": args.hardware,
+    smoke.grant_media_permission = args.grant_media_permission
+    report = {"package": PACKAGE, "status": "failed", "started_utc": datetime.datetime.now(datetime.timezone.utc).isoformat(), "hardware_enabled": args.hardware,
               "fixtures_enabled": args.fixtures}
     report["upload_enabled"] = args.upload
     report["cancel_upload_enabled"] = args.cancel_upload
     report["import_enabled"] = args.imports
     report["locale_sweep_enabled"] = args.locale_sweep
     exit_code = 0
+    previous_handlers = interrupt_on_termination()
     try:
         smoke.run(args.apk, args.hardware, args.fixtures, args.upload, args.imports, args.cancel_upload,
                   args.locale_sweep)
         report["status"] = "passed"
-    except (RuntimeError, subprocess.SubprocessError, OSError, ET.ParseError) as error:
+    except KeyboardInterrupt:
+        exit_code = 130
+        report["status"] = "interrupted"
+        report["last_step"] = getattr(smoke, "current_step", "unknown")
+        say("Interrupted; cleaning up", sys.stderr)
+    except Exception as error:
         exit_code = 1
-        report["status"] = "failed"
-        # Errors are controlled summaries; raw ADB/log/UI contents are deliberately not persisted.
-        # Exceptions can accidentally contain device output, paths, or user data.
-        # Keep reports useful for grouping failures without persisting raw messages.
-        report["error"] = "Smoke run failed"
+        # Only SmokeError messages are written by the harness. Other exceptions can contain device
+        # output, paths or user data, so only their type is kept.
+        report["error"] = str(error) if isinstance(error, SmokeError) else "Smoke run failed"
         report["error_type"] = type(error).__name__
         report["last_step"] = getattr(smoke, "current_step", "unknown")
-        print(f"{report['error']} ({report['error_type']}); see last_step in the report", file=sys.stderr, flush=True)
+        say(f"{report['error']} ({report['error_type']}); last step: {report['last_step']}", sys.stderr)
         try:
             smoke.crash_check()
         except (RuntimeError, subprocess.SubprocessError, OSError) as crash_error:
-            report["crash_check_error"] = type(crash_error).__name__
+            report["crash_check_error"] = (str(crash_error) if isinstance(crash_error, SmokeError)
+                                           else type(crash_error).__name__)
+            say(f"Crash check: {report['crash_check_error']}", sys.stderr)
     finally:
         if not smoke.cleanup_fixtures():
             exit_code = 1
             report["status"] = "failed"
             report["cleanup_error"] = "Could not remove this run's inserted fixture rows; retry ADB connection"
+            say(report["cleanup_error"], sys.stderr)
         report["checks"] = smoke.checks
         args.output.mkdir(parents=True, exist_ok=True)
         destination = args.output / (datetime.datetime.now().strftime("%Y%m%d-%H%M%S") + ".json")
         destination.write_text(json.dumps(report, ensure_ascii=False, indent=2) + "\n")
-        print(f"Report: {destination.resolve()}", flush=True)
+        say(f"Report: {destination.resolve()}")
         try:
             smoke.adb("shell", "rm", "-f", smoke.dump_path)
         except (RuntimeError, subprocess.SubprocessError, OSError):
             pass
+        for number, handler in previous_handlers.items():
+            signal.signal(number, handler)
     return exit_code
 
 

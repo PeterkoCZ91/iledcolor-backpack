@@ -2,6 +2,8 @@ import contextlib
 import importlib.util
 import io
 import json
+import os
+import signal
 import sys
 import tempfile
 import unittest
@@ -12,7 +14,142 @@ import xml.etree.ElementTree as ET
 MODULE_PATH = Path(__file__).with_name("apk_smoke.py")
 spec = importlib.util.spec_from_file_location("apk_smoke", MODULE_PATH)
 apk_smoke = importlib.util.module_from_spec(spec)
-spec.loader.exec_module(apk_smoke)
+# The assertions below use the default package.
+with mock.patch.dict(os.environ, {"SMOKE_PACKAGE": ""}):
+    spec.loader.exec_module(apk_smoke)
+
+
+def run_main(error=None, extra_args=()):
+    """Run main() against a fake phone; returns (exit code, report, all persisted and printed text)."""
+
+    class FakeSmoke:
+        checks = []
+        dump_path = "/sdcard/smoke.xml"
+        current_step = "some step"
+
+        def __init__(self, serial=None):
+            pass
+
+        def run(self, *args, **kwargs):
+            if callable(error):
+                error()
+            elif error:
+                raise error
+
+        def cleanup_fixtures(self):
+            return True
+
+        def crash_check(self):
+            pass
+
+        def adb(self, *args, **kwargs):
+            return ""
+
+    with tempfile.TemporaryDirectory() as output_dir:
+        argv = ["apk_smoke.py", "--output", output_dir, *extra_args]
+        stdout, stderr = io.StringIO(), io.StringIO()
+        with mock.patch.object(sys, "argv", argv), mock.patch.object(apk_smoke, "Smoke", FakeSmoke), \
+                mock.patch.object(apk_smoke, "PACKAGE", apk_smoke.PACKAGE), \
+                contextlib.redirect_stdout(stdout), contextlib.redirect_stderr(stderr):
+            code = apk_smoke.main()
+        report_path = next(Path(output_dir).glob("*.json"))
+        text = report_path.read_text()
+        return code, json.loads(text), text + stdout.getvalue() + stderr.getvalue()
+
+
+class ReportAndRobustnessTests(unittest.TestCase):
+    def test_report_keeps_the_message_of_a_harness_error(self):
+        code, report, output = run_main(apk_smoke.SmokeError("UI timeout: library opens"))
+        self.assertEqual(1, code)
+        self.assertEqual("UI timeout: library opens", report["error"])
+        self.assertEqual("some step", report["last_step"])
+        self.assertIn("UI timeout: library opens", output)
+
+    def test_report_hides_messages_of_other_errors(self):
+        for error in (OSError("/opt/example/adb"), StopIteration("device-output"),
+                      apk_smoke.subprocess.TimeoutExpired(["adb", "-s", "device-output"], 1)):
+            with self.subTest(error=type(error).__name__):
+                code, report, output = run_main(error)
+                self.assertEqual((1, "failed", "Smoke run failed"), (code, report["status"], report["error"]))
+                self.assertNotIn("device-output", output)
+                self.assertNotIn("/home/", output)
+
+    def test_package_option_overrides_default_and_is_reported(self):
+        _, report, _ = run_main()
+        self.assertEqual(apk_smoke.DEFAULT_PACKAGE, report["package"])
+        _, report, _ = run_main(extra_args=("--package", "com.example.debug"))
+        self.assertEqual("com.example.debug", report["package"])
+        with self.assertRaises(SystemExit):
+            run_main(extra_args=("--package", "bad; rm"))
+
+    def test_package_environment_variable_is_read_at_import(self):
+        module = importlib.util.module_from_spec(spec)
+        with mock.patch.dict(os.environ, {"SMOKE_PACKAGE": "com.example.debug"}):
+            spec.loader.exec_module(module)
+        self.assertEqual("com.example.debug", module.PACKAGE)
+
+    @unittest.skipUnless(hasattr(signal, "SIGHUP"), "POSIX signals")
+    def test_closed_terminal_still_cleans_up_and_writes_report(self):
+        before = signal.getsignal(signal.SIGHUP)
+        if before == signal.SIG_IGN:
+            self.skipTest("SIGHUP is ignored")
+        code, report, _ = run_main(lambda: signal.raise_signal(signal.SIGHUP))
+        self.assertEqual((130, "interrupted"), (code, report["status"]))
+        self.assertEqual(before, signal.getsignal(signal.SIGHUP))
+
+    def test_cleanup_finds_the_row_of_an_unverified_insert(self):
+        smoke = apk_smoke.Smoke()
+        smoke.pending_titles = ["BatohSmoke_abc_valid.gif"]
+        deleted = []
+
+        def fake_adb(*args, **kwargs):
+            if args[2] == "delete":
+                deleted.append(args[-1])
+                return ""
+            return "Row: 0 _id=42" if "--where" in args else "No result found."
+
+        smoke.adb = fake_adb
+        with contextlib.redirect_stdout(io.StringIO()):
+            self.assertTrue(smoke.cleanup_fixtures())
+        self.assertEqual(["content://media/external/images/media/42"], deleted)
+
+    def test_missing_image_permission_is_granted_only_on_request(self):
+        for grant in (False, True):
+            with self.subTest(grant=grant):
+                smoke = apk_smoke.Smoke()
+                smoke.grant_media_permission = grant
+                calls = []
+
+                def fake_adb(*args, **kwargs):
+                    calls.append(args)
+                    if args[1] == "getprop":
+                        return "34"
+                    if args[1] == "content":
+                        raise apk_smoke.SmokeError("stop here")
+                    return ""
+
+                smoke.adb = fake_adb
+                with contextlib.redirect_stdout(io.StringIO()), self.assertRaises(apk_smoke.SmokeError):
+                    smoke.seed_fixtures("android.permission.READ_MEDIA_IMAGES: granted=false")
+                expected = ("shell", "pm", "grant", apk_smoke.PACKAGE, "android.permission.READ_MEDIA_IMAGES")
+                self.assertEqual(grant, expected in calls)
+
+    def test_tab_waits_out_a_failed_dump(self):
+        smoke = apk_smoke.Smoke()
+        tree = ET.fromstring('<hierarchy><node package="%s" selected="true" text="More"/></hierarchy>'
+                             % apk_smoke.PACKAGE)
+        with mock.patch.object(smoke, "tree", side_effect=[ET.ParseError("no dump"), tree]), \
+                mock.patch.object(apk_smoke.time, "sleep"):
+            self.assertEqual("More", smoke.tab("navigation_more"))
+
+    def test_failed_language_restore_keeps_the_original_failure(self):
+        smoke = apk_smoke.Smoke()
+        smoke.current_step = "editor"
+        smoke.adb = mock.Mock(side_effect=apk_smoke.SmokeError("ADB operation failed: shell"))
+        with contextlib.redirect_stdout(io.StringIO()):
+            smoke.restore_language_after_failure("system", "Home")
+        self.assertEqual("editor", smoke.current_step)
+        self.assertEqual("failed", smoke.checks[-1]["status"])
 
 
 class SmokeHarnessTests(unittest.TestCase):
