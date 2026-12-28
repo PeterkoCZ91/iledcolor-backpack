@@ -1,9 +1,11 @@
 package com.batoh.core.conversion
 
 import java.io.IOException
+import kotlin.reflect.KClass
 import kotlinx.coroutines.*
 import okhttp3.Call
 import okhttp3.Callback
+import okhttp3.EventListener
 import okhttp3.MediaType
 import okhttp3.Protocol
 import okhttp3.Request
@@ -114,6 +116,11 @@ class HttpAwaitTest {
         override fun isCanceled(): Boolean = canceled
         override fun timeout(): Timeout = Timeout.NONE
         override fun clone(): Call = FakeCall()
+        override fun addEventListener(eventListener: EventListener) = Unit
+        override fun <T : Any> tag(type: KClass<T>): T? = null
+        override fun <T> tag(type: Class<out T>): T? = null
+        override fun <T : Any> tag(type: KClass<T>, computeIfAbsent: () -> T): T = computeIfAbsent()
+        override fun <T : Any> tag(type: Class<T>, computeIfAbsent: () -> T): T = computeIfAbsent()
         fun respond(response: Response) { requireNotNull(callback).onResponse(this, response) }
         fun fail(error: IOException) { requireNotNull(callback).onFailure(this, error) }
     }
