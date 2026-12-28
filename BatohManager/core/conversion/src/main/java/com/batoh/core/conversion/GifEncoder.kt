@@ -43,6 +43,11 @@ class GifEncoder {
         if (iter >= 0) repeat = iter
     }
 
+    /** NeuQuant sampling factor: 1 = learn from every pixel (best), 10 = default. */
+    fun setQuality(factor: Int) {
+        sample = factor.coerceAtLeast(1)
+    }
+
     /** Output frame size; must be called before start() or first addFrame(). */
     fun setSize(w: Int, h: Int) {
         width = w

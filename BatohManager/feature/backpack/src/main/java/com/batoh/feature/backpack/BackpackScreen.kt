@@ -1,5 +1,10 @@
 package com.batoh.feature.backpack
 
+import com.batoh.core.conversion.EffectGifRenderer
+import com.batoh.core.conversion.PanelEffect
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.withContext
 import android.Manifest
 import android.os.Build
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -196,6 +201,23 @@ class BackpackViewModel @Inject constructor(
         val gif = com.batoh.core.conversion.ClockGifRenderer.render(
             java.time.LocalTime.now(), spec?.width ?: 64, spec?.height ?: 64)
         transfers.uploadGifBytes(gif, name = getApplication<Application>().getString(R.string.clock_send))
+    }
+
+    private val effectGifs = java.util.concurrent.ConcurrentHashMap<String, ByteArray>()
+
+    /** The GIF of a built-in effect at the target panel's size, rendered off the main thread and kept for reuse. */
+    suspend fun effectGif(effect: PanelEffect): ByteArray {
+        val (width, height) = transfers.targetPanelSize()
+        val key = "${effect.name}:${width}x$height"
+        return effectGifs[key] ?: withContext(Dispatchers.Default) {
+            EffectGifRenderer.render(effect, width, height) { ensureActive() }
+        }.also { effectGifs[key] = it }
+    }
+
+    fun sendEffect(effect: PanelEffect) {
+        viewModelScope.launch {
+            transfers.uploadGifBytes(effectGif(effect), name = getApplication<Application>().getString(effect.titleRes))
+        }
     }
 
     /** One tap on Dim / Normal / Bright: sends the level for this panel family. */
@@ -526,6 +548,7 @@ fun BackpackScreen(
                 BrightnessPresetSection(PanelFamily.Backpack, kotlin.math.round(brightness).toInt(),
                     controlsEnabled && panelState != null, viewModel)
                 ClockSendButton(controlsEnabled, viewModel)
+                EffectsButton(controlsEnabled, viewModel)
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Text(stringResource(when {
                         panelState == null -> R.string.backpack_screen_unknown
@@ -732,6 +755,7 @@ private fun IPixelSettingsSection(settings: IPixelSettings, commandError: String
         }
     }
     ClockSendButton(enabled, viewModel)
+    EffectsButton(enabled, viewModel)
 }
 
 /** Device card for a connected iPixel panel: family, size and whether that size was tested on hardware. */

@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="effects_open">Efekty</string>
+    <string name="effects_title">Vestavěné efekty</string>
+    <string name="effects_hint">Animace se vytvoří v telefonu ve velikosti panelu. Klepnutím ji odešlete.</string>
+    <string name="effects_send_a11y">Odeslat efekt na panel</string>
+    <string name="effect_plasma">Plazma</string>
+    <string name="effect_stars">Hvězdný let</string>
+    <string name="effect_tunnel">Neonový tunel</string>
+    <string name="effect_fireworks">Ohňostroj</string>
+</resources>

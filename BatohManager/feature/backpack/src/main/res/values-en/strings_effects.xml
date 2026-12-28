@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="effects_open">Effects</string>
+    <string name="effects_title">Built-in effects</string>
+    <string name="effects_hint">The animation is made on the phone at the panel\'s size. Tap one to send it.</string>
+    <string name="effects_send_a11y">Send the effect to the panel</string>
+    <string name="effect_plasma">Plasma</string>
+    <string name="effect_stars">Warp stars</string>
+    <string name="effect_tunnel">Neon tunnel</string>
+    <string name="effect_fireworks">Fireworks</string>
+</resources>

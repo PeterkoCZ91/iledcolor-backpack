@@ -6,6 +6,9 @@ signed release.
 
 ## [Unreleased]
 
+### Added
+- **Effects** button on the Panel screen: a gallery of built-in animations (plasma, warp stars, neon tunnel, fireworks) generated on the phone at the panel's size as seamless GIF loops and sent through the normal upload. Not yet tried on a panel.
+
 ## [v68] — 2026-12-01
 
 First signed release (earlier pre-releases were CI debug builds).
