@@ -103,5 +103,39 @@ class TilesTest(unittest.TestCase):
                          ["[60,1027][698,1894]", "[743,1027][1380,1893]"])
 
 
+class FakePicker:
+    """Stands in for PanelCheck: labels are a fixed list, and KEYCODE_BACK clears the screen."""
+    stage = "setup"
+
+    def __init__(self, visible, closes=True):
+        self.visible = list(visible)
+        self.closes = closes
+        self.presses = 0
+        self.smoke = self
+
+    def labels(self):
+        return list(self.visible)
+
+    def adb(self, *args):
+        if args[-1] == "KEYCODE_BACK":
+            self.presses += 1
+            if self.closes:
+                self.visible = []
+
+
+class DismissTests(unittest.TestCase):
+    def test_back_is_pressed_while_the_library_picker_is_open(self):
+        fake = FakePicker([module.LIBRARY_PICKER[0]])
+        module.PanelCheck.dismiss(fake)
+        self.assertEqual(1, fake.presses)
+        self.assertEqual("cleanup", fake.stage)
+
+    def test_no_back_press_when_no_sheet_is_visible(self):
+        fake = FakePicker(["Hotovo"])
+        module.PanelCheck.dismiss(fake)
+        self.assertEqual(0, fake.presses)
+        self.assertEqual("setup", fake.stage)
+
+
 if __name__ == "__main__":
     unittest.main()

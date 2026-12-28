@@ -35,6 +35,7 @@ CHOOSER = ("Kam poslat?", "Where to send?")
 ANOTHER = ("Jiný panel…", "Another panel…")
 ALL = ("Všechny moje panely", "All my panels")
 DONE = ("Hotovo", "Done")
+LIBRARY_PICKER = ("Klepnutím na obrázek ho nahraješ do panelu.", "Tap a GIF to upload it to your panel.")
 SINGLE_DONE = ("Hotovo — obrázek je v panelu", "Done — image is on the panel")
 FAILED = ("Nahrávání selhalo", "Upload failed")
 ALL_SUMMARY = re.compile(r"(?:Hotovo na|Done on) (\d+) (?:z|of) (\d+) panel")
@@ -201,7 +202,7 @@ class PanelCheck:
 
     def dismiss(self):
         """Close a picker or target sheet that a failed round left open."""
-        sheets = CHOOSER + SOURCE_COLLECTION
+        sheets = CHOOSER + SOURCE_COLLECTION + LIBRARY_PICKER
         try:
             for _ in range(3):
                 if self.stage != "pick GIF" and not any(x in self.labels() for x in sheets):
@@ -316,6 +317,8 @@ class PanelCheck:
         self.results.append({"round": index + 1, "mode": mode, "fresh_connection": fresh, "outcome": outcome,
                              "seconds": elapsed, "detail": detail, "panel_outcomes": breakdown})
         apk_smoke.say(f"round {index + 1}: {mode:8} fresh={fresh!s:5} -> {outcome} ({elapsed}s) {self.results[-1]['detail']}")
+        if outcome in ("timeout", "no-target"):
+            self.dismiss()  # a sheet left open would break the next round
         if outcome == "failed":
             time.sleep(2)  # let the app settle before the next round
 
