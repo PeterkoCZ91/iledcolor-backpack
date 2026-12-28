@@ -61,18 +61,30 @@ repository; evidence is given as file references. Effort: **S** about a day, **M
 
 ### Status at the end of 28 October 2026
 
-Local working tree, nothing committed or pushed yet. Build, lint, 440+ JVM tests and the Python tests pass.
+The table records the state on 28 October 2026. The work has since been committed, pushed and
+released as v68; see [Status on 28 December 2026](#status-on-28-december-2026).
 
 | State | Items |
 | --- | --- |
 | Done and checked on hardware | A1–A5 (a PNG; JPEG not yet), B1, B2, B7, C3 (presets only; the night-mode switch and the "remember brightness" switch were dropped as redundant), clock for the backpack as a *Send clock* button (see below), F2, F3, F5, F9, F4 (R8 build) |
 | Done, not yet checked on hardware | B3, B4, B5, B6, C5 (direction), D1 (static *Panel* shortcut only), D2 (video and JPEG), F8 (one `selected` state added; the rest was already described) |
-| Open | B8 (needs two panels in range), C1, D1 (widget, tile), D3, E, F1 (needs the owner), F6, F7, F10 |
+| Open | B8 (needs two panels in range), C1, D1 (widget, tile), D3, E, F6, F7, F10 |
+| Done since | F1 (signed release v68) |
 | Dropped | C2 (a clock action on Home; the iPixel clock face command is accepted by the panel but did not draw a clock on the tested 64 × 16 unit, so the button was removed), C6 (see below), C4, C7, C8 (low value or risk) |
 
 - **Clock.** The backpack has no clock item (see [BLE protocol](ble-protocol.md) §9.2), so *Send clock* renders the current time into a small two-frame GIF at the connected panel's size and sends it through the normal upload path. It shows the time of sending and does not update.
 - **C6, faster upload.** Captures of the manufacturer app show strict stop-and-wait (about 60 ms per chunk, a 73-chunk upload in about 5.5 s) and GifPack with a window of 2 is already faster. A test from a PC with windows 1–4 completed without errors, but its link was too slow to say anything about the window itself. No further work planned.
 - **Capability bits.** The tested backpack advertises `funCode` `0x0044` (GIF file and password only; no time, no rotation). Bit `0x0200` enables the manufacturer app's *Music* tile (rhythm, command `0x04`); the unit does not advertise it. No unused feature was found.
+
+### Status on 28 December 2026
+
+- `main` (`40e6366`) is pushed and CI is green, including the OkHttp 5.5.1, library and Gradle
+  updates. The Dependabot pull requests #9 and #13 are closed.
+- The signed release v68 is published. The owner's backup of the signing key is still to be
+  confirmed.
+- Upload to the backpack was verified again from a phone [HW].
+- A test of the `0x0D` and `0x0F` queries before an upload found them unnecessary: after a power
+  cycle, an upload without them showed on the panel at once [HW].
 
 ### A. Fewer send paths (each S)
 
@@ -84,7 +96,7 @@ Local working tree, nothing committed or pushed yet. Build, lint, 440+ JVM tests
 | A4 | **Shared GIF from another app goes straight to the send step**, or to Detail with one main action; keep the import queue. The share target accepts only `image/gif`. | `BatohApp.kt` incoming-GIF effect, `IncomingImportController.kt`, manifest. |
 | A5 | **JPG / PNG in *From my phone*** as a one-frame GIF (item 10 above). | Check whether the converter can do it without new dependencies. |
 
-Implementation update (28 October 2026, local working tree): A1–A5 are implemented. The phone smoke test passed for sharing into the send step, both UI languages and the existing GIF flows. A PNG picked from the phone reached the send flow. A later all-panel check reported 2/3: both iPixel panels had new transfer log entries, while the backpack was out of range. The older 3/3 UI-only report is invalid as hardware evidence. PNG and JPEG still need a trustworthy per-panel device check. These changes have not been released.
+Implementation update (28 October 2026, local working tree): A1–A5 are implemented. The phone smoke test passed for sharing into the send step, both UI languages and the existing GIF flows. A PNG picked from the phone reached the send flow. A later all-panel check reported 2/3: both iPixel panels had new transfer log entries, while the backpack was out of range. The older 3/3 UI-only report is invalid as hardware evidence. PNG and JPEG still need a trustworthy per-panel device check. These changes were not yet released on that date.
 
 ### B. Reliable sending from every screen (each M unless noted)
 
@@ -120,7 +132,7 @@ Local implementation update (28 October 2026): a four-message scrolling-text loo
 
 | # | Work | Evidence and notes |
 | --- | --- | --- |
-| D1 | **Launcher shortcuts, a Quick Settings tile and a widget** *Send to panel*. The manifest has only the share target and the `gifpack://backpack` link; no `shortcuts.xml`, tile service or widget exists. | S–M. |
+| D1 | **Launcher shortcuts, a Quick Settings tile and a widget** *Send to panel*. A static *Panel* shortcut exists (`shortcuts.xml`); a tile service and a widget do not. | S–M. |
 | D2 | **Share target for video and `image/*`** (feeds Video → GIF and A5). Implementation update (28 October 2026): implemented for `video/*`, `image/png` and `image/jpeg` (`IncomingMediaViewModel`); a shared PNG was verified on a phone with a panel, video and JPEG still need a device check. A share while the Panel screen is open used to be ignored (same-route navigation); fixed. Open question: whether the extra share types are worth keeping next to *Send a GIF → From my phone*. | S. |
 | D3 | **Intent API for Tasker / MacroDroid** with an explicit saved panel, and scheduled sends. Reliability depends on the phone being in BLE range. | M. |
 | D4 | **Home Assistant / MQTT:** point to the existing community integration instead of building a bridge. | Low priority. |
@@ -137,7 +149,7 @@ Local implementation update (28 October 2026): a four-message scrolling-text loo
 
 | # | Work | Evidence |
 | --- | --- | --- |
-| F1 | **Signed release:** create the keystore, back it up, add the five secrets and tag the first signed release. The workflow exists. | [releasing](releasing.md); needs the owner. S. |
+| F1 | **Signed release:** create the keystore, back it up, add the five secrets and tag the first signed release. Done: v68 is released; confirm the key backup. | [releasing](releasing.md). |
 | F2 | **CI test list is incomplete.** `ci.yml` and `release.yml` run a module list that lacks `:core:domain` (2 test files), `:core:network` (1), `:feature:home` (2) and `:feature:convert` (1). `feature:detail`, `core:common` and `core:ui` have no tests. | `ci.yml` l.26–30, `release.yml` l.47–51. S. |
 | F3 | **Dependabot and dependency review.** No `dependabot.yml`. Implementation update (28 October 2026): `.github/dependabot.yml` added (Gradle and GitHub Actions, weekly, grouped, limited open pull requests). Update (1 December 2026): the toolchain was migrated in one step (AGP 9.5, Kotlin 2.3, Hilt 2.60, Compose BOM 2026.11, Room 2.8, `compileSdk` 37.1); `targetSdk` is still 34 (a store release would need a newer one). | `gradle/libs.versions.toml`. S for the bot, M for upgrades.  |
 | F4 | **Release shrinking.** `isMinifyEnabled = false` and the referenced `proguard-rules.pro` does not exist. Enable R8 and resource shrinking, check Moshi / Hilt / Room on a device, and build `assembleRelease` in CI for pull requests. | `app/build.gradle.kts` l.52–55. M. Implementation update (28 October 2026): R8 and resource shrinking are enabled with a documented `proguard-rules.pro`; a signed `assembleRelease` build installed on a phone passed the smoke test and a live search, with no crash. Still open: the other network paths (Klipy, Lospec, downloads) under R8 and an `assembleRelease` job in CI. | `app/build.gradle.kts`. M. |
@@ -148,7 +160,7 @@ Local implementation update (28 October 2026): a four-message scrolling-text loo
 | F9 | **Store metadata:** rationale for `READ_MEDIA_IMAGES` and `BLUETOOTH_SCAN` (`neverForLocation`) in [privacy](privacy.md), the data-safety form, F-Droid metadata. Implementation update (28 October 2026): permission rationale added to the privacy notice and [privacy](privacy.md); data-safety form and F-Droid metadata still open. | S.  |
 | F10 | **Performance** (startup, GIF decode, large collections) is not measured; a macrobenchmark and baseline profile would show it. | L. |
 
-Local implementation update: F2 now includes the previously omitted modules in both CI and release workflow unit-test commands. The workflows have been syntax-checked locally; CI execution follows a push.
+Local implementation update: F2 now includes the previously omitted modules in both CI and release workflow unit-test commands. The workflows have since run on `main`; CI is green at `40e6366`.
 
 ## Protocol features not yet used
 
@@ -188,8 +200,8 @@ Not required for local development or debug testing.
 
 **Owner decisions and remaining work:**
 
-- Generate the release keystore, back it up and add the five repository secrets
-  ([releasing](releasing.md#one-time-setup-repository-owner)); then tag the first release.
+- The release keystore, the repository secrets and the first signed release (v68) are done;
+  keep a backup of the key ([releasing](releasing.md#one-time-setup-repository-owner)).
 - Choose the distribution channel (GitHub Releases, F-Droid, Google Play) and fill in its
   data-safety form from the draft; confirm the privacy notice's contact route.
 - Target-API review and the channel's other requirements; decide on code shrinking.

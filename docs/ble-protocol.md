@@ -411,8 +411,10 @@ Concurrency rules in GifPack [HW]:
 - If a settings command gets no answer, the app disconnects. Otherwise a late ACK could be
   mistaken for the answer to a retry.
 
-The manufacturer app does not compare the ACK's opcode with the command it sent. Worse, any
-notification it does not recognise aborts the running task. [DER]
+The manufacturer app does not compare the ACK's opcode with the command it sent. For 7-byte
+frames it gives 0x01, 0x0D, 0x0E and 0x0F their own handling, and reads every other opcode as a
+generic status, whatever is pending. Worse, any notification it does not recognise aborts the
+running task. [DER]
 
 ---
 
@@ -449,7 +451,7 @@ and it does not cover the header. For a single-item programme, it equals the CRC
 | 12 | 2 | Number of data frames | 1 |
 | 14 | 1 | Effect | 0 |
 | 15 | 1 | Speed | 100 (`0x64`) |
-| 16 | 1 | Stay time | 4 for a GIF file (default elsewhere: 50) |
+| 16 | 1 | Stay time | 4 for a GIF file or built-in programme (default elsewhere: 50) |
 | 17 | 1 | Frame or border style (0 = none) | 0 |
 | 18 | 1 | Item brightness | 100 (`0x64`) |
 | 19 | 3 | Reserved, `00 00 00` | `00 00 00` |
@@ -463,8 +465,9 @@ Single-byte fields are truncated to 8 bits.
 
 | Type | Content | Status |
 |---|---|---|
+| 0 | Text rendered by the app into raw bitmap frames (devices without GIF text); no delay list | [DER] |
 | 1 | Static bitmap ("graffiti"): one frame of raw pixels in the panel's colour format (RGB888 on the tested unit, so 64 × 64 × 3 = 12,288 bytes) | [CAP] |
-| 2 | Frame-by-frame animation: N raw bitmaps, followed by a u16 delay per frame | [DER] |
+| 2 | Frame-by-frame animation: N raw bitmaps, followed by a u16 delay per frame. The manufacturer app sets the stay time to the larger of the speed value and 10. | [DER] |
 | 3 | Clock: a 14-byte configuration. The firmware draws the clock. **Not supported by the tested unit:** an experimental 60-byte clock programme was accepted and confirmed, but the panel showed a white screen with coloured garbage instead of a clock. | [DER] [HW] |
 | 5 | **Built-in programme**: one 8-byte frame, `00 00 00 00` + programme ID (u32). It plays a programme already stored in the firmware. | [DER] |
 | 6 | **GIF file**: the whole GIF file as a single frame. The firmware decodes it. | [HW] [CAP] |
@@ -522,6 +525,9 @@ These values go in the item's effect byte. The manufacturer app uses this table 
 
 On older firmware, codes 8–10 are shifted: there is no vertical scroll, and continuous left/right
 are 8/9.
+
+For static text the manufacturer app raises the stay time to at least 25. When the text goes out
+as a GIF file (item type 7), it builds that GIF in reverse order for effects 2 and 4.
 
 ---
 
@@ -646,7 +652,12 @@ response  54 10 len  p0 p1 p2 p3 p4 …  cs16
 
 The screen and brightness fields are [HW]. The rotation and mirror fields are [DER]; they always
 read 0 on the tested unit. GifPack requires a frame of at least 11 bytes with a valid
-checksum, and rejects brightness values outside 1–10. The manufacturer app sends this query only
+checksum, and rejects brightness values outside 1–10.
+
+The tested unit answers with 16 bytes (a 10-byte payload) [HW]; see
+[device capabilities](device-capabilities.md#72-raw-answers-read-with-the-backpack-info-diagnostic-action).
+The manufacturer app reads only p2–p4. It treats any 11-byte frame as a data-chunk ACK, so a
+state answer of exactly that length would be silently dropped by it [DER]. The manufacturer app sends this query only
 when `versionCode >= 30` [DER]. The tested unit, at versionCode 14, still answers.
 
 ### 10.9 0x0D: built-in programme count [HW] [CAP]
@@ -690,6 +701,10 @@ set probably refuses other commands until it is unlocked; this is not confirmed.
 Reply: `54 0E 00 03 r cs16`. `r = 1` means success. `r = 2` or `3` means the old password was
 wrong.
 
+In the manufacturer app, the set/change and clear screens report failure only for `r = 2` or
+`r = 3`. Any other value, including 0 and 4, is shown as success [DER], so its success message
+does not prove that the password was changed.
+
 [HW] On the tested unit, with no password set, the query `54 0F 00 08 00 00 00 00 00 00 00 6B` was answered with `54 0F 00 03 03 00 69` (`r = 3`, no password), twice in a row. GifPack only implements this read-only query (diagnostics → *Password status*); it implements no password-changing command.
 
 GifPack does not implement either password-changing command. They are listed here for completeness.
@@ -697,16 +712,18 @@ Be careful: setting a password you then lose may lock you out of the panel.
 
 ### 10.11 0x04: music rhythm [DER]
 
-Written to **A952** without waiting for any ACK, at most once every 100 ms.
+Written to **A952** without waiting for any ACK, with more than 100 ms between frames. The
+manufacturer app sends no start frame, only a stop frame when the rhythm is switched off.
 
 ```
 stop     payload 00 01                         → 54 04 00 04 00 01 00 5D
 data     payload 01 <style> <48 magnitudes>    (50 bytes)
 ```
 
-`style` is the index of the selected visual effect. The magnitudes are the first 48 bins of an
-audio FFT (`hypot(re, im)` per bin, clamped to 0–127). GifPack does not implement this
-command.
+`style` is the index of the selected visual effect. The magnitudes come from an audio FFT in
+these steps: `hypot(re, im)` per bin; scaling so that the largest value becomes 255; combining
+adjacent pairs of the scaled values as `sqrt(a² + b²)`; clamping to 0–127. The first 48 results
+are sent. GifPack does not implement this command.
 
 ### 10.12 0x11: start "linkage" playback [DER]
 
@@ -743,7 +760,8 @@ The manufacturer app uses this for paired displays, for example left and right "
   `54 07 00 09 00 00 nn 00 00 00 00 cs16` right before an upload (`nn` increases between uploads).
   The device always replies `54 07 00 03 00 00 5E` (status 0), and the app ignores the reply. At
   least one captured upload went through without any 0x07, and no code path that builds it was
-  found in the analysed app build. **0x07 is not required.**
+  found in the analysed app build. The captured frames that carry it come from the vendor's sister
+  app (`com.led.iledeyes`). **0x07 is not required.**
 
 A GIF upload needs only 0x06, the chunks and the end frame. 0x03, 0x07, 0x08, 0x0A and 0x0D are
 not part of it. [HW] [CAP]
@@ -780,7 +798,6 @@ that made the panel reject every upload. They are listed here so nobody repeats 
 - The maximum programme size. 453 KB has been uploaded successfully. No command reports free space.
 - The meaning of 0x07, of the 0x10 payload bytes p0 and p1, and of the item's stay-time value 4
   for GIF items.
-- The exact length of the 0x10 response on the tested unit. The app only requires at least 11 bytes.
 
 ---
 

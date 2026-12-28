@@ -86,12 +86,18 @@ GIF-file items, which the firmware decodes itself.
 
 | Value | Pixel format | Status |
 |---|---|---|
-| 0 | 1 bit per pixel, row-major, MSB first, threshold on luminance | [DER] |
+| 0 | 1 bit per pixel, row-major, MSB first, threshold on luminance (see below) | [DER] |
 | 1 | 1 bit per pixel, column-major | [DER] |
-| 2 | 3-bit RGB, two pixels per byte (high nibble first) | [DER] |
+| 2 | 3-bit colour, two pixels per byte (high nibble first); each nibble is `0BGR` (red is the lowest bit) | [DER] |
 | 3 | **RGB888**, 3 bytes per pixel, row-major, top-left first | [CAP]: a 64×64 static bitmap in captured traffic is exactly 64 × 64 × 3 bytes |
 | 4 | RGB565, 2 bytes per pixel, big-endian | [DER] |
 | 5, 6, 7 | RGB332, 1 byte per pixel | [DER] |
+
+The manufacturer app gamma-corrects colours of types 2–7 before sending them (gamma about 3.1),
+so pure white goes out as `FE FE FE` in RGB888; a captured raw bitmap shows exactly that value
+[DER] [CAP]. For types 0 and 1 its luminance formula has red and blue swapped
+(`0.299·B + 0.587·G + 0.114·R`), and it repaints rendered text white [DER].
+This concerns raw bitmap items only; GifPack uploads GIF files.
 
 ## 5. versionCode thresholds
 
