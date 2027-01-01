@@ -13,4 +13,16 @@
             android:targetPackage="io.github.peterkocz91.gifpack"
             android:targetClass="com.batoh.manager.MainActivity" />
     </shortcut>
+    <shortcut
+        android:shortcutId="search"
+        android:enabled="true"
+        android:icon="@mipmap/ic_launcher"
+        android:shortcutShortLabel="@string/shortcut_search_short"
+        android:shortcutLongLabel="@string/shortcut_search_long">
+        <intent
+            android:action="android.intent.action.VIEW"
+            android:data="gifpack://search"
+            android:targetPackage="io.github.peterkocz91.gifpack"
+            android:targetClass="com.batoh.manager.MainActivity" />
+    </shortcut>
 </shortcuts>

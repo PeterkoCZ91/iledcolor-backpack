@@ -61,7 +61,16 @@ fun BatohApp(
         androidx.compose.runtime.DisposableEffect(activity, navController) {
             val listener = androidx.core.util.Consumer<android.content.Intent> { newIntent ->
                 // Only VIEW intents can carry a deep link; share intents are handled by MainActivity.
-                if (newIntent.action == android.content.Intent.ACTION_VIEW) navController.handleDeepLink(newIntent)
+                if (newIntent.action == android.content.Intent.ACTION_VIEW) {
+                    if (newIntent.data?.scheme == "gifpack" && newIntent.data?.host == "search") {
+                        navController.navigate(Screen.Search.createRoute()) {
+                            popUpTo(Screen.Home.route) { inclusive = false }
+                            launchSingleTop = true
+                        }
+                    } else {
+                        navController.handleDeepLink(newIntent)
+                    }
+                }
             }
             activity?.addOnNewIntentListener(listener)
             onDispose { activity?.removeOnNewIntentListener(listener) }
@@ -251,6 +260,9 @@ fun BatohApp(
                             nullable = true
                             defaultValue = null
                         }
+                    ),
+                    deepLinks = listOf(
+                        androidx.navigation.navDeepLink { uriPattern = "gifpack://search" }
                     )
                 ) {
                     SearchRoute(

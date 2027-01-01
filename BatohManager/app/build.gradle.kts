@@ -17,7 +17,7 @@ android {
         applicationId = "io.github.peterkocz91.gifpack"
         minSdk = 26
         targetSdk = 34
-        versionCode = 68
+        versionCode = 69
         versionName = "v${versionCode}"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"

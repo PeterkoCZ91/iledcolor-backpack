@@ -8,4 +8,14 @@
     <string name="effect_stars">Hvězdný let</string>
     <string name="effect_tunnel">Neonový tunel</string>
     <string name="effect_fireworks">Ohňostroj</string>
+    <string name="effect_matrix">Matrix déšť</string>
+    <string name="effect_fire">Oheň</string>
+    <string name="effect_equalizer">Ekvalizér</string>
+    <string name="effects_category_animations">Animace</string>
+    <string name="effects_category_fun">Vtipy a ikony</string>
+    <string name="effect_rainbow">Duhová vlna</string>
+    <string name="effect_eyes">Mrkající oči</string>
+    <string name="effect_cool">Deal with it</string>
+    <string name="effect_heart">Tlukoucí srdce</string>
+    <string name="effect_ghost">Retro duch</string>
 </resources>

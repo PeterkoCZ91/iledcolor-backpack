@@ -12,6 +12,10 @@ class ShortcutsXmlTest {
         assertTrue(xml.contains("android:data=\"gifpack://backpack\""))
     }
 
+    @Test fun searchShortcutUsesPlainDeepLink() {
+        assertTrue(xml.contains("android:data=\"gifpack://search\""))
+    }
+
     @Test fun shortcutsNeverAutoStartAnUpload() {
         assertFalse(xml.contains("auto_test"))
     }

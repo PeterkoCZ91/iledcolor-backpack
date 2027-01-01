@@ -17,6 +17,7 @@ import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import coil.compose.AsyncImage
+import com.batoh.core.conversion.EffectCategory
 import com.batoh.core.conversion.PanelEffect
 import java.nio.ByteBuffer
 
@@ -26,6 +27,14 @@ internal val PanelEffect.titleRes: Int
         PanelEffect.STARS -> R.string.effect_stars
         PanelEffect.TUNNEL -> R.string.effect_tunnel
         PanelEffect.FIREWORKS -> R.string.effect_fireworks
+        PanelEffect.MATRIX -> R.string.effect_matrix
+        PanelEffect.FIRE -> R.string.effect_fire
+        PanelEffect.EQUALIZER -> R.string.effect_equalizer
+        PanelEffect.RAINBOW -> R.string.effect_rainbow
+        PanelEffect.EYES -> R.string.effect_eyes
+        PanelEffect.COOL -> R.string.effect_cool
+        PanelEffect.HEART -> R.string.effect_heart
+        PanelEffect.GHOST -> R.string.effect_ghost
     }
 
 /** Button that opens the gallery of built-in effects; a tap on one sends it through the normal upload path. */
@@ -33,6 +42,7 @@ internal val PanelEffect.titleRes: Int
 @Composable
 internal fun EffectsButton(enabled: Boolean, viewModel: BackpackViewModel) {
     var open by rememberSaveable { mutableStateOf(false) }
+    var category by rememberSaveable { mutableStateOf(EffectCategory.ANIMATIONS) }
     OutlinedButton(onClick = { open = true }, enabled = enabled, modifier = Modifier.fillMaxWidth()) {
         Text(stringResource(R.string.effects_open))
     }
@@ -46,7 +56,19 @@ internal fun EffectsButton(enabled: Boolean, viewModel: BackpackViewModel) {
                 modifier = Modifier.semantics { heading() })
             Text(stringResource(R.string.effects_hint), style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant)
-            PanelEffect.entries.chunked(2).forEach { row ->
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                FilterChip(
+                    selected = category == EffectCategory.ANIMATIONS,
+                    onClick = { category = EffectCategory.ANIMATIONS },
+                    label = { Text(stringResource(R.string.effects_category_animations)) }
+                )
+                FilterChip(
+                    selected = category == EffectCategory.FUN,
+                    onClick = { category = EffectCategory.FUN },
+                    label = { Text(stringResource(R.string.effects_category_fun)) }
+                )
+            }
+            PanelEffect.entries.filter { it.category == category }.chunked(2).forEach { row ->
                 Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                     row.forEach { effect ->
                         EffectTile(effect, viewModel, Modifier.weight(1f)) {
@@ -54,6 +76,7 @@ internal fun EffectsButton(enabled: Boolean, viewModel: BackpackViewModel) {
                             viewModel.sendEffect(effect)
                         }
                     }
+                    if (row.size == 1) Spacer(Modifier.weight(1f))
                 }
             }
         }

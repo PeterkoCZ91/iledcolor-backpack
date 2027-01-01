@@ -43,6 +43,7 @@
                 <category android:name="android.intent.category.DEFAULT" />
                 <!-- Not BROWSABLE: web pages must not be able to open this (auto_test starts an upload). -->
                 <data android:scheme="gifpack" android:host="backpack" />
+                <data android:scheme="gifpack" android:host="search" />
             </intent-filter>
             <intent-filter>
                 <action android:name="android.intent.action.SEND" />

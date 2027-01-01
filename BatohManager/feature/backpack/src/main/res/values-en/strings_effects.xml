@@ -8,4 +8,14 @@
     <string name="effect_stars">Warp stars</string>
     <string name="effect_tunnel">Neon tunnel</string>
     <string name="effect_fireworks">Fireworks</string>
+    <string name="effect_matrix">Matrix rain</string>
+    <string name="effect_fire">Fire</string>
+    <string name="effect_equalizer">Equalizer</string>
+    <string name="effects_category_animations">Animations</string>
+    <string name="effects_category_fun">Fun &amp; icons</string>
+    <string name="effect_rainbow">Rainbow wave</string>
+    <string name="effect_eyes">Blinking eyes</string>
+    <string name="effect_cool">Deal with it</string>
+    <string name="effect_heart">Beating heart</string>
+    <string name="effect_ghost">Retro ghost</string>
 </resources>
