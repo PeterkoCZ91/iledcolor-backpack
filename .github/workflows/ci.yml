@@ -24,12 +24,18 @@ jobs:
       - name: Build, lint and unit tests
         run: >
           ./gradlew --console=plain
-          :app:assembleDebug :app:lintDebug :app:testDebugUnitTest
+          :app:assembleDebug :app:lintDebug
+          :core:data:lintDebug :feature:backpack:lintDebug
+          :feature:convert:lintDebug :feature:detail:lintDebug
+          :feature:home:lintDebug :feature:library:lintDebug :feature:search:lintDebug
+          :app:testDebugUnitTest
           :feature:backpack:testDebugUnitTest :feature:search:testDebugUnitTest
           :feature:library:testDebugUnitTest :feature:home:testDebugUnitTest
           :feature:convert:testDebugUnitTest :core:conversion:testDebugUnitTest
           :core:data:testDebugUnitTest :core:storage:testDebugUnitTest
           :core:domain:testDebugUnitTest :core:network:testDebugUnitTest
+      - name: Verify R8 release build
+        run: ./gradlew --console=plain :app:assembleRelease
       # CI has no local.properties, so this APK contains no API keys; users enter their own
       # Giphy / Klipy keys in Settings. Signed with the runner's throw-away debug key.
       - name: Upload debug APK

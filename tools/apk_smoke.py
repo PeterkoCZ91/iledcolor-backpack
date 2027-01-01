@@ -142,6 +142,11 @@ UI_LABELS = {
     "more_section_about": ("O aplikaci", "About"),
     "home_settings_language": ("Jazyk aplikace", "App language"),
     "search_categories_heading": ("Kategorie", "Categories"),
+    "search_hint": ("Hledat GIFy…", "Search GIFs…"),
+    "effects_open": ("Efekty", "Effects"),
+    "effects_title": ("Vestavěné efekty", "Built-in effects"),
+    "effect_plasma": ("Plazma", "Plasma"),
+    "effect_rainbow": ("Duhová vlna", "Rainbow wave"),
     "library_title": ("Moje sbírka", "My collection"),
     "send_action": ("Odeslat GIF", "Send a GIF"),
     "send_target_title": ("Kam poslat?", "Where to send?"),
@@ -597,15 +602,22 @@ class Smoke:
                      "--eu", "android.intent.extra.STREAM", uri, "-f", "0x20000001")
             try:
                 if kind == "valid":
-                    self.see_any(UI_LABELS["incoming_import_success"])
                     send_states = ("Příprava GIFu…", "Preparing GIF…", "Připojování panelu…",
                                    "Connecting to panel…", "Odesílání:", "Uploading:",
                                    "Hotovo — obrázek je v panelu", "Done — image is on the panel",
                                    "Nahrávání selhalo", "Upload failed",
                                    "Tento GIF už v panelu je", "This GIF is already on the panel")
-                    self.wait(lambda tree: any(label in self.labels(tree) for label in UI_LABELS["send_target_title"])
-                              or any(label.startswith(send_states) for label in self.labels(tree)),
-                              "shared GIF reaches target choice or upload state", timeout=30)
+                    # SendTargetSheet is a ModalBottomSheet in a separate window above the Activity
+                    # snackbar, so uiautomator may only see the sheet until it is dismissed.
+                    tree = self.wait(
+                        lambda t: any(label in self.labels(t) for label in UI_LABELS["incoming_import_success"])
+                        or any(label in self.labels(t) for label in UI_LABELS["send_target_title"])
+                        or any(label.startswith(send_states) for label in self.labels(t)),
+                        "shared GIF import banner, target choice or upload state", timeout=30
+                    )
+                    if any(label in self.labels(tree) for label in UI_LABELS["send_target_title"]):
+                        self.back()
+                    self.see_any(UI_LABELS["incoming_import_success"])
                     self.record("cold ACTION_SEND imports valid GIF and opens the send step")
                 else:
                     self.wait(lambda tree: has_shared_import_error(self.labels(tree)), "malformed import error")
@@ -715,6 +727,13 @@ class Smoke:
         self.back()
         self.see(send_label)
         self.record("picker cancels without selecting or uploading")
+        # Verify the static "Search GIFs" shortcut deep link (warm start from the Panel tab).
+        self.adb("shell", "am", "start", "-a", "android.intent.action.VIEW", "-d", "gifpack://search", PACKAGE)
+        self.see(ui("search_categories_heading", language), timeout=30)
+        self.see(ui("search_hint", language), timeout=30)
+        self.record("search deep link (gifpack://search) opens Search")
+        self.tab("navigation_panel")
+        self.see(send_label)
         if hardware:
             if "Panel připojen" not in self.labels(self.settled_tree("panel screen")):
                 self.click("Připojit panel")
@@ -725,6 +744,15 @@ class Smoke:
                 raise SmokeError("Clock sync or display state command failed")
             self.record("clock sync and display state query completed",
                         detail=f"brightness={panel_state[0]}/10; {panel_state[1]}")
+            # Open the Effects gallery and close it without tapping any tile (nothing is uploaded).
+            self.scroll_to(ui("effects_open", language))
+            self.click(ui("effects_open", language))
+            self.see(ui("effects_title", language), timeout=20)
+            self.see(ui("effect_plasma", language), timeout=20)
+            self.scroll_to(ui("effect_rainbow", language))
+            self.back()
+            self.see(ui("effects_open", language), timeout=20)
+            self.record("Effects gallery opens and shows new animations (no send)")
             # Since v63 the clear action lives in the collapsed "Advanced" section.
             if "Smazat obsah batohu" not in self.labels(self.settled_tree("panel controls")):
                 self.scroll_to("Pokročilé")
@@ -737,6 +765,7 @@ class Smoke:
             self.click("Zrušit")
             self.wait(lambda tree: "Smazat obsah batohu?" not in self.labels(tree), "cancel deletion")
             self.record("delete confirmation opens and cancels (no deletion command)")
+            self.crash_check()
         else:
             self.record("hardware connection/deletion confirmation", "skipped", "Use --hardware with the backpack present")
         if locale_sweep:
@@ -800,7 +829,7 @@ class Smoke:
         czech = language == "cs"
         self.tab("navigation_search")
         self.see(ui("search_categories_heading", language), timeout=30)
-        self.see("Hledat GIFy…" if czech else "Search GIFs…", timeout=30)
+        self.see(ui("search_hint", language), timeout=30)
         self.record(f"{names} search screen shows the categories")
         self.tab("navigation_library")
         self.see(ui("library_title", language), timeout=30)
@@ -826,6 +855,7 @@ class Smoke:
         self.tab("navigation_home")
         self.see(ui("home_search_hint", language), timeout=20)
         self.record(f"{names} home dashboard opens")
+        self.crash_check()
 
     def restore_app_language(self, original_language, original_home_label):
         tree = self.open_language_settings()

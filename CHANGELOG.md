@@ -7,7 +7,22 @@ signed release.
 ## [Unreleased]
 
 ### Added
-- **Effects** button on the Panel screen: a gallery of built-in animations (plasma, warp stars, neon tunnel, fireworks) generated on the phone at the panel's size as seamless GIF loops and sent through the normal upload. Not yet tried on a panel.
+- **Effects** gallery on the Panel screen, split into **Animations** (plasma, warp stars, neon tunnel, fireworks, matrix rain, fire, equalizer, rainbow wave) and **Fun & icons** (blinking eyes, deal with it, beating heart, retro ghost), all generated on the phone at the panel's size as seamless GIF loops (no bundled third-party media) and sent through the normal upload.
+- Static **Search GIFs** launcher shortcut (`gifpack://search`) alongside *Panel*, with warm-start navigation directly to the Search tab.
+
+### Changed
+- Extracted `GattSession` and `GattConnectionMachine` in `:core:data` with JVM unit tests covering CCCD chaining, MTU fallback/watchdog, bounded early GATT retry (133/62), disconnect cleanup and stale callbacks.
+- CI now runs `lintDebug` across the app, `:core:data` and all feature modules, plus an unsigned `:app:assembleRelease` (R8) check.
+- Removed the deprecated `android.enableJetifier=true` option from `gradle.properties`.
+- Bumped `versionCode` to 69 (`v69`).
+
+### Fixed
+- Guarded `MediaStore.createDeleteRequest` with `SDK_INT >= 30` in `LibraryViewModel` (avoiding a crash on Android 8–10 with `minSdk 26`).
+- Replaced configuration-unaware `context.getString(...)` calls inside composables in `feature:home`, `feature:library` and `feature:search` with `stringResource(...)`.
+- Added `SecurityException` guards across BLE scans, `safeDeviceName()` reads, GATT operations and `ACTION_REQUEST_ENABLE` launches; replaced `mainHandler.removeCallbacksAndMessages(null)` in `stopCapabilityScan()` with a targeted callback handle so active MTU/retry timers are no longer cancelled.
+- Fixed five state/race bugs in `BackpackTransferManager`: reconnect `previous` directly via `connectToPicked` after multi-upload, guard setup `finally` with a connection generation token (and clear stale `lastRcspResponse` / `commandError` on disconnect), distinguish intentional error-path disconnects (`abortingUpload`) from unexpected link drops, make `readGif()` title updates atomic and cancellation-aware, and disconnect uncertain links after unanswered `ipixelSetting()` commands.
+- Made `UsbSerialManager`'s mutable `PendingIntent` explicit for Android 14+.
+- Localized clock and effect upload names via `ContextCompat.getContextForLanguage`.
 
 ## [v68] — 2026-12-01
 
