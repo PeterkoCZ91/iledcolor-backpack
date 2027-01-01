@@ -28,9 +28,9 @@ class UsbSerialManager @Inject constructor(
     val connectionStatus = _connectionStatus.asStateFlow()
 
     private val permissionIntent = PendingIntent.getBroadcast(
-        context, 
-        0, 
-        Intent(ACTION_USB_PERMISSION), 
+        context,
+        0,
+        Intent(ACTION_USB_PERMISSION).setPackage(context.packageName),
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) PendingIntent.FLAG_MUTABLE else 0
     )
 

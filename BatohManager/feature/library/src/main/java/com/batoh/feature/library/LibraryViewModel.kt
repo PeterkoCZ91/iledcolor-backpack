@@ -268,7 +268,7 @@ class LibraryViewModel @Inject constructor(
                 else if (result is Result.Error && Build.VERSION.SDK_INT >= 30 && result.exception is SecurityException) needConsent.add(gif)
                 else failed++
             }
-            if (needConsent.isNotEmpty()) {
+            if (Build.VERSION.SDK_INT >= 30 && needConsent.isNotEmpty()) {
                 try {
                     val sender = MediaStore.createDeleteRequest(getApplication<Application>().contentResolver,
                         needConsent.map { Uri.parse(it.originalUrl) }).intentSender

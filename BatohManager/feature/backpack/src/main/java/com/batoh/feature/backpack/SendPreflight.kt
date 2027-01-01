@@ -71,7 +71,15 @@ internal fun rememberSendPreflight(): SendPreflight {
         if (bluetoothOn()) complete()
         else {
             waitingForSystem = true
-            enableLauncher.launch(Intent(BluetoothAdapter.ACTION_REQUEST_ENABLE))
+            try {
+                enableLauncher.launch(Intent(BluetoothAdapter.ACTION_REQUEST_ENABLE))
+            } catch (_: SecurityException) {
+                waitingForSystem = false
+                permissionDenied = true
+            } catch (_: android.content.ActivityNotFoundException) {
+                waitingForSystem = false
+                bluetoothOff = true
+            }
         }
     }
     val permissionLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) {

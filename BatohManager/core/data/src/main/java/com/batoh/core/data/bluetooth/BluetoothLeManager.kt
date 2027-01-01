@@ -40,6 +40,7 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withTimeoutOrNull
+import java.util.UUID
 import javax.inject.Inject
 import javax.inject.Singleton
 
@@ -106,9 +107,7 @@ class BluetoothLeManager @Inject constructor(
         private set
 
     // Negotiated ATT MTU — data chunk size is mtu - 25 (487 B at MTU 512)
-    @Volatile
-    var mtu: Int = 23
-        private set
+    val mtu: Int get() = gattMachine.mtu
 
     // Auth completed flag — auth is per-connection, skip on subsequent uploads
     @Volatile
@@ -153,10 +152,8 @@ class BluetoothLeManager @Inject constructor(
     // FA03 notifications of a connected iPixel panel; never mixed with the backpack's A953/AE02 frames.
     private val _ipixelNotifications = MutableSharedFlow<ByteArray>(extraBufferCapacity = 16)
     val ipixelNotifications: SharedFlow<ByteArray> = _ipixelNotifications.asSharedFlow()
-    // Family found during service discovery of the current connection.
-    @Volatile private var connectedFamily: PanelFamily? = null
     /** Family of the current connection, known from service discovery on (before [connectedPanel] for an iPixel panel). */
-    val currentFamily: PanelFamily? get() = connectedFamily
+    val currentFamily: PanelFamily? get() = gattMachine.connectedFamily
     /** Address of the current GATT connection; null when disconnected. */
     val connectedAddress: String? get() = gatt?.device?.address
     // Type bytes advertised by iPixel panels in this session (the info reply may correct them).
@@ -184,8 +181,7 @@ class BluetoothLeManager @Inject constructor(
     private fun rememberAdvertisement(device: BluetoothDevice, record: ByteArray): Boolean {
         val adv = BackpackAdvertisement.parse(record) ?: return false
         val raw = record.joinToString("") { "%02X".format(it) }
-        @SuppressLint("MissingPermission")
-        val name = device.name
+        val name = safeDeviceName(device)
         val editor = connectionPreferences.edit().putString("adv_${device.address}", raw)
         if (name != null) editor.putString("name_${device.address}", name)
         editor.apply()
@@ -251,14 +247,13 @@ class BluetoothLeManager @Inject constructor(
 
     /** Called once the connection is Ready, also via the default-MTU fallback; remembers it as the last panel. */
     @SuppressLint("MissingPermission")
-    private fun publishConnectedPanel(gatt: BluetoothGatt) {
-        val address = gatt.device.address
+    private fun publishConnectedPanel(address: String, name: String?, family: PanelFamily?) {
         val editor = connectionPreferences.edit().putString("last_device_address", address)
         // iPixel names are not stored by the scan; "my panels" shows this one.
-        gatt.device.name?.let { editor.putString("name_$address", it) }
+        name?.let { editor.putString("name_$address", it) }
         editor.apply()
         refreshMyPanels()
-        setConnectedPanel(when (connectedFamily) {
+        setConnectedPanel(when (family) {
             PanelFamily.Backpack -> backpackSpec(cachedAdvertisement(address))
             PanelFamily.IPixel -> storedIPixelType(address)?.let(::ipixelSpec)
             null -> null
@@ -268,10 +263,85 @@ class BluetoothLeManager @Inject constructor(
     @Volatile
     private var gatt: BluetoothGatt? = null
 
-    // Automatic retry of an early GATT failure (see GattRetryPolicy)
-    private val retryPolicy = GattRetryPolicy()
-    @Volatile private var connectionPhase = GattRetryPolicy.Phase.IDLE
-    @Volatile private var pendingRetry: Runnable? = null
+    private val sessions = java.util.Collections.synchronizedMap(java.util.WeakHashMap<BluetoothGatt, AndroidGattSession>())
+
+    private val gattMachine = GattConnectionMachine(
+        retryPolicy = GattRetryPolicy(),
+        hasConnectPermission = ::hasConnectPermission,
+        isOperationInFlight = { pendingWrite != null },
+        schedule = { delayMs, action ->
+            val runnable = Runnable(action)
+            mainHandler.postDelayed(runnable, delayMs)
+            val cancel: () -> Unit = { mainHandler.removeCallbacks(runnable) }
+            cancel
+        },
+        listener = object : GattConnectionMachine.Listener {
+            override fun onStatusChanged(status: String) {
+                _connectionStatus.value = status
+            }
+
+            override fun onLog(message: String) {
+                Log.w("BackpackBLE", message)
+                addBleLog(message)
+            }
+
+            override fun onFamilyDiscovered(session: GattSession, family: PanelFamily) {
+                connectionPreferences.edit().putString("family_${session.address}", family.name).apply()
+            }
+
+            @SuppressLint("MissingPermission")
+            override fun onServicesReady(session: GattSession) {
+                val realGatt = (session as? AndroidGattSession)?.gatt ?: return
+                val logBuilder = StringBuilder("Services Discovered:\n")
+                realGatt.services.forEach { s ->
+                    logBuilder.append("S: ${s.uuid}\n")
+                    s.characteristics.forEach { c ->
+                        logBuilder.append("  C: ${c.uuid} props: ${c.properties}\n")
+                    }
+                }
+                _servicesLog.value = logBuilder.toString()
+            }
+
+            override fun onReady(session: GattSession, family: PanelFamily?, mtu: Int) {
+                publishConnectedPanel(session.address, session.name, family)
+            }
+
+            override fun onDisconnectedCleanup(session: GattSession) {
+                val realGatt = (session as? AndroidGattSession)?.gatt
+                if (realGatt != null && gatt === realGatt) gatt = null
+                _connectedPanel.value = null
+                _authCompleted = false
+                pendingWrite?.second?.complete(BluetoothGatt.GATT_FAILURE)
+                pendingWrite = null
+                pendingCommand.disconnect()
+            }
+
+            override fun onRetry(session: GattSession, retry: GattRetryPolicy.Retry) {
+                if (!hasPermissions()) {
+                    _connectionStatus.value = "Disconnected"
+                    return
+                }
+                val device = (session as? AndroidGattSession)?.gatt?.device ?: return
+                openGatt(device, retry)
+            }
+
+            override fun onNotification(charUuid: UUID, value: ByteArray) {
+                handleNotification(charUuid, value)
+            }
+
+            override fun onCharacteristicWrite(charUuid: UUID, status: Int) {
+                Log.d("BackpackBLE", "onCharacteristicWrite: char=${charUuid.toString().substring(4, 8)} status=$status")
+                val pending = pendingWrite
+                if (pending != null && pending.first == charUuid) {
+                    pending.second.complete(status)
+                } else {
+                    // Stale callback (after timeout) or callback for a different characteristic —
+                    // completing the wrong deferred would attribute this status to the wrong write
+                    Log.w("BackpackBLE", "Ignoring unexpected write callback for ${charUuid.toString().substring(4, 8)}")
+                }
+            }
+        }
+    )
     
     // Write serialization: writeMutex allows only one GATT write in flight at a time;
     // pendingWrite is completed by onCharacteristicWrite only for the matching characteristic
@@ -319,17 +389,18 @@ class BluetoothLeManager @Inject constructor(
         _nearbyPanels.value = emptyList()
 
         // 1. Start BLE Scan
-        scanCallback = object : ScanCallback() {
+        val callback = object : ScanCallback() {
             override fun onScanResult(callbackType: Int, result: ScanResult) {
                 val device = result.device
-                if (debuggable) Log.d("BackpackBLE", "BLE Device Found: ${device.name} [${device.address}] RSSI: ${result.rssi}")
+                val name = safeDeviceName(device)
+                if (debuggable) Log.d("BackpackBLE", "BLE Device Found: $name [${device.address}] RSSI: ${result.rssi}")
                 addDevice(device)
                 result.scanRecord?.bytes?.let { record ->
                     if (rememberAdvertisement(device, record)) {
-                        addNearby(NearbyPanel(device.address, device.name, backpackSpec(BackpackAdvertisement.parse(record)), result.rssi))
+                        addNearby(NearbyPanel(device.address, name, backpackSpec(BackpackAdvertisement.parse(record)), result.rssi))
                     } else {
-                        rememberIPixel(device.address, device.name, record)?.let {
-                            addNearby(NearbyPanel(device.address, device.name, ipixelSpec(it.typeByte), result.rssi))
+                        rememberIPixel(device.address, name, record)?.let {
+                            addNearby(NearbyPanel(device.address, name, ipixelSpec(it.typeByte), result.rssi))
                         }
                     }
                 }
@@ -339,8 +410,15 @@ class BluetoothLeManager @Inject constructor(
                 Log.e("BackpackBLE", "BLE Scan Failed: $errorCode")
             }
         }
-        
-        adapter?.bluetoothLeScanner?.startScan(scanCallback)
+        scanCallback = callback
+        try {
+            adapter?.bluetoothLeScanner?.startScan(callback)
+        } catch (e: SecurityException) {
+            Log.w("BackpackBLE", "startScan denied by missing Bluetooth permission", e)
+            scanCallback = null
+            _connectionStatus.value = "Missing Permissions"
+            return
+        }
         
         // 2. Start Classic Discovery
         try {
@@ -357,17 +435,21 @@ class BluetoothLeManager @Inject constructor(
 
     @SuppressLint("MissingPermission")
     fun stopScan() {
-        if (!hasPermissions() || adapter?.isEnabled != true) return
-        
-        // Stop BLE
-        scanCallback?.let {
-            adapter?.bluetoothLeScanner?.stopScan(it)
-        }
+        // Always clear state and attempt cleanup, even if permission was revoked or BT turned off.
+        val activeCallback = scanCallback
         scanCallback = null
+        if (activeCallback != null && hasPermissions() && adapter?.isEnabled == true) {
+            runCatching { adapter?.bluetoothLeScanner?.stopScan(activeCallback) }
+                .onFailure { Log.w("BackpackBLE", "stopScan failed", it) }
+        }
         
         // Stop Classic
         try {
-            adapter?.cancelDiscovery()
+            if (hasPermissions() && adapter?.isEnabled == true) adapter?.cancelDiscovery()
+        } catch (e: Exception) {
+            Log.w("BackpackBLE", "cancelDiscovery failed", e)
+        }
+        try {
             context.unregisterReceiver(discoveryReceiver)
         } catch (e: Exception) {
             // Receiver might not be registered
@@ -416,15 +498,16 @@ class BluetoothLeManager @Inject constructor(
             override fun onScanResult(callbackType: Int, result: ScanResult) {
                 val record = result.scanRecord?.bytes ?: return
                 val device = result.device
+                val name = safeDeviceName(device)
                 if (address != null && device.address != address) return
                 if (rememberAdvertisement(device, record)) {
-                    advertising += NearbyPanel(device.address, device.name, backpackSpec(BackpackAdvertisement.parse(record)), result.rssi)
+                    advertising += NearbyPanel(device.address, name, backpackSpec(BackpackAdvertisement.parse(record)), result.rssi)
                     found = device
                     mainHandler.post(finish)
                 } else {
-                    val adv = rememberIPixel(device.address, device.name, record) ?: return
+                    val adv = rememberIPixel(device.address, name, record) ?: return
                     if (advertising.none { it.address == device.address }) {
-                        advertising += NearbyPanel(device.address, device.name, ipixelSpec(adv.typeByte), result.rssi)
+                        advertising += NearbyPanel(device.address, name, ipixelSpec(adv.typeByte), result.rssi)
                     }
                     if (ipixel) {
                         found = device
@@ -458,15 +541,26 @@ class BluetoothLeManager @Inject constructor(
         val filters = address?.let { listOf(android.bluetooth.le.ScanFilter.Builder().setDeviceAddress(it).build()) }
         val settings = android.bluetooth.le.ScanSettings.Builder()
             .setScanMode(android.bluetooth.le.ScanSettings.SCAN_MODE_LOW_LATENCY).build()
-        scanner.startScan(filters, settings, callback)
+        try {
+            scanner.startScan(filters, settings, callback)
+        } catch (e: SecurityException) {
+            Log.w("BackpackBLE", "Capability scan denied by missing Bluetooth permission", e)
+            stopCapabilityScan()
+            _connectionStatus.value = "Missing Permissions"
+            return
+        }
+        capabilityTimeout = finish
         mainHandler.postDelayed(finish, if (address != null) CAPABILITY_SCAN_MS else DISCOVERY_SCAN_MS)
     }
+
+    @Volatile private var capabilityTimeout: Runnable? = null
 
     @SuppressLint("MissingPermission")
     private fun stopCapabilityScan() {
         val callback = capabilityScan ?: return
         capabilityScan = null
-        mainHandler.removeCallbacksAndMessages(null)
+        capabilityTimeout?.let(mainHandler::removeCallbacks)
+        capabilityTimeout = null
         runCatching { adapter?.bluetoothLeScanner?.stopScan(callback) }
     }
 
@@ -539,10 +633,11 @@ class BluetoothLeManager @Inject constructor(
                 val device = result.device
                 if (device.address !in addresses) return
                 val record = result.scanRecord?.bytes ?: return
+                val name = safeDeviceName(device)
                 val panel = BackpackAdvertisement.parse(record)
-                    ?.let { NearbyPanel(device.address, device.name, backpackSpec(it), result.rssi) }
-                    ?: rememberIPixel(device.address, device.name, record)
-                        ?.let { NearbyPanel(device.address, device.name, ipixelSpec(it.typeByte), result.rssi) }
+                    ?.let { NearbyPanel(device.address, name, backpackSpec(it), result.rssi) }
+                    ?: rememberIPixel(device.address, name, record)
+                        ?.let { NearbyPanel(device.address, name, ipixelSpec(it.typeByte), result.rssi) }
                     ?: return
                 seen[device.address] = panel
                 if (seen.keys.containsAll(addresses)) allSeen.complete(Unit)
@@ -558,6 +653,10 @@ class BluetoothLeManager @Inject constructor(
         try {
             scanner.startScan(filters, settings, callback)
             withTimeoutOrNull(timeoutMs) { allSeen.await() }
+        } catch (e: SecurityException) {
+            Log.w("BackpackBLE", "My-panels scan denied by missing Bluetooth permission", e)
+            addBleLog("My-panels scan denied: missing permission")
+            return emptyList()
         } finally {
             runCatching { scanner.stopScan(callback) }
         }
@@ -579,8 +678,8 @@ class BluetoothLeManager @Inject constructor(
         connectionPreferences.edit().putInt("ipixel_type_$address", typeByte).apply()
         refreshMyPanels()
         _nearbyPanels.value = _nearbyPanels.value.map { if (it.address == address) it.copy(spec = ipixelSpec(typeByte)) else it }
-        if (connectedFamily == PanelFamily.IPixel && gatt?.device?.address == address &&
-            connectionPhase == GattRetryPolicy.Phase.READY
+        if (currentFamily == PanelFamily.IPixel && gatt?.device?.address == address &&
+            gattMachine.phase == GattRetryPolicy.Phase.READY
         ) {
             setConnectedPanel(ipixelSpec(typeByte))
         }
@@ -590,9 +689,7 @@ class BluetoothLeManager @Inject constructor(
     private fun connect(device: BluetoothDevice) {
         if (!hasPermissions()) return
         // A manual connect starts a fresh retry budget and drops any pending automatic retry
-        retryPolicy.reset()
-        pendingRetry?.let(mainHandler::removeCallbacks)
-        pendingRetry = null
+        gattMachine.beginManualConnect()
         openGatt(device, retry = null)
     }
 
@@ -602,193 +699,76 @@ class BluetoothLeManager @Inject constructor(
 
         pendingCommand.disconnect()
         pendingWrite?.second?.complete(BluetoothGatt.GATT_FAILURE)
+        pendingWrite = null
         // Close any existing GATT connection before opening a new one
-        val previousGatt = gatt
         gatt = null
-        previousGatt?.disconnect()
-        previousGatt?.close()
+        gattMachine.disconnect()
 
-        // Status must keep the "Connecting" prefix: UI and transfer manager match on it
-        _connectionStatus.value = if (retry != null) {
-            "Connecting (retry ${retry.attempt}/${retry.maxRetries})..."
-        } else {
-            "Connecting to ${device.name ?: "Unknown"}..."
-        }
-        cancelMtuWatchdog()
-        connectionPhase = GattRetryPolicy.Phase.CONNECTING
-        connectedFamily = null
         _connectedPanel.value = null
-        _deviceName.value = device.name ?: connectionPreferences.getString("name_${device.address}", null)
+        val displayName = try {
+            device.name ?: connectionPreferences.getString("name_${device.address}", null)
+        } catch (e: SecurityException) {
+            connectionPreferences.getString("name_${device.address}", null)
+        }
+        _deviceName.value = displayName
         _authCompleted = false
-        mtu = 23
         // TRANSPORT_LE forces BLE transport and avoids status=62 stale-cache errors
-        gatt = device.connectGatt(context, false, gattCallback, BluetoothDevice.TRANSPORT_LE)
+        val newGatt = try {
+            device.connectGatt(context, false, gattCallback, BluetoothDevice.TRANSPORT_LE)
+        } catch (e: SecurityException) {
+            Log.w("BackpackBLE", "connectGatt denied by missing Bluetooth permission", e)
+            _connectionStatus.value = "Missing Permissions"
+            return
+        }
+        if (newGatt == null) {
+            _connectionStatus.value = "Disconnected"
+            return
+        }
+        val session = AndroidGattSession(newGatt, device.address, displayName)
+        sessions[newGatt] = session
+        gatt = newGatt
+        gattMachine.attach(session, retry)
     }
 
     @SuppressLint("MissingPermission")
     fun disconnect() {
         stopCapabilityScan()
-        // A user disconnect always wins over a pending automatic retry
-        retryPolicy.cancel()
-        pendingRetry?.let(mainHandler::removeCallbacks)
-        pendingRetry = null
-        cancelMtuWatchdog()
-        connectionPhase = GattRetryPolicy.Phase.IDLE
-        connectedFamily = null
-        _connectedPanel.value = null
-        val previousGatt = gatt
         gatt = null
-        previousGatt?.disconnect()
-        previousGatt?.close()
-        _connectionStatus.value = "Disconnected"
+        _connectedPanel.value = null
         _authCompleted = false
-        mtu = 23
         pendingCommand.disconnect()
         pendingWrite?.second?.complete(BluetoothGatt.GATT_FAILURE)
-    }
-
-    /**
-     * Schedules one reconnect after an early GATT failure (typically status 133 on the first
-     * connection). Returns false when the failure must be handled as a normal disconnect.
-     */
-    private fun scheduleRetryIfAllowed(gatt: BluetoothGatt, status: Int, phase: GattRetryPolicy.Phase): Boolean {
-        val retry = retryPolicy.onDisconnected(status, phase, operationInFlight = pendingWrite != null)
-            ?: return false
-        val device = gatt.device
-        val message = "GATT status=$status during ${phase.name.lowercase()} — retry ${retry.attempt}/${retry.maxRetries} in ${retry.delayMs} ms"
-        Log.w("BackpackBLE", message)
-        addBleLog(message)
-        _connectionStatus.value = "Connecting (retry ${retry.attempt}/${retry.maxRetries})..."
-        val runnable = Runnable {
-            // Skip if disconnect() or a manual connect() happened in the meantime
-            if (!retryPolicy.isCurrent(retry.token) || this.gatt != null) return@Runnable
-            pendingRetry = null
-            if (!hasPermissions()) {
-                _connectionStatus.value = "Disconnected"
-                return@Runnable
-            }
-            openGatt(device, retry)
-        }
-        pendingRetry = runnable
-        mainHandler.postDelayed(runnable, retry.delayMs)
-        return true
+        pendingWrite = null
+        // A user disconnect always wins over a pending automatic retry
+        gattMachine.disconnect()
     }
 
     companion object {
         private const val CAPABILITY_SCAN_MS = 3000L
         private const val DISCOVERY_SCAN_MS = 8000L
         private const val MY_PANELS_SCAN_MS = 5000L
-        val SERVICE_UUID = java.util.UUID.fromString("0000a950-0000-1000-8000-00805f9b34fb")
-        val CHAR_CTRL_UUID = java.util.UUID.fromString("0000a951-0000-1000-8000-00805f9b34fb")
-        val CHAR_DATA_UUID = java.util.UUID.fromString("0000a952-0000-1000-8000-00805f9b34fb")
-        val NOTIFY_UUID = java.util.UUID.fromString("0000a953-0000-1000-8000-00805f9b34fb")
+        val SERVICE_UUID: java.util.UUID = GattConnectionMachine.BACKPACK_SERVICE_UUID
+        val CHAR_CTRL_UUID: java.util.UUID = GattConnectionMachine.BACKPACK_CTRL_UUID
+        val CHAR_DATA_UUID: java.util.UUID = GattConnectionMachine.BACKPACK_DATA_UUID
+        val NOTIFY_UUID: java.util.UUID = GattConnectionMachine.BACKPACK_NOTIFY_UUID
 
         // Security/Auth service AE00
-        val SERVICE_AUTH_UUID = java.util.UUID.fromString("0000ae00-0000-1000-8000-00805f9b34fb")
-        val CHAR_AUTH_WRITE_UUID = java.util.UUID.fromString("0000ae01-0000-1000-8000-00805f9b34fb")
-        val CHAR_AUTH_NOTIFY_UUID = java.util.UUID.fromString("0000ae02-0000-1000-8000-00805f9b34fb")
+        val SERVICE_AUTH_UUID: java.util.UUID = GattConnectionMachine.AUTH_SERVICE_UUID
+        val CHAR_AUTH_WRITE_UUID: java.util.UUID = GattConnectionMachine.AUTH_WRITE_UUID
+        val CHAR_AUTH_NOTIFY_UUID: java.util.UUID = GattConnectionMachine.AUTH_NOTIFY_UUID
     }
 
     private val gattCallback = object : BluetoothGattCallback() {
-        @SuppressLint("MissingPermission")
         override fun onConnectionStateChange(gatt: BluetoothGatt, status: Int, newState: Int) {
-            if (this@BluetoothLeManager.gatt != gatt) return
+            val session = sessions[gatt] ?: return
             Log.d("BackpackBLE", "Connection State Change: status=$status newState=$newState")
-            if (newState == BluetoothProfile.STATE_CONNECTED) {
-                connectionPhase = GattRetryPolicy.Phase.DISCOVERING
-                _connectionStatus.value = "Connected! Discovering services..."
-                Log.d("BackpackBLE", "Starting service discovery...")
-                gatt.discoverServices()
-            } else if (newState == BluetoothProfile.STATE_DISCONNECTED) {
-                Log.w("BackpackBLE", "Disconnected (status=$status) — closing GATT client")
-                val phase = connectionPhase
-                cancelMtuWatchdog()
-                connectionPhase = GattRetryPolicy.Phase.IDLE
-                connectedFamily = null
-                _connectedPanel.value = null
-                // Decide before cleanup so an in-flight write still counts; a scheduled retry
-                // reports "Connecting (retry …)" instead of "Disconnected"
-                if (!scheduleRetryIfAllowed(gatt, status, phase)) {
-                    _connectionStatus.value = "Disconnected"
-                }
-                // close() releases the BLE client slot — without it every unexpected
-                // disconnect leaks a client until the app can no longer connect at all
-                // Only clear the field if it still holds this client: a concurrent connect()/openGatt
-                // may already have replaced it, and that new client must stay untouched.
-                gatt.close()
-                if (this@BluetoothLeManager.gatt === gatt) this@BluetoothLeManager.gatt = null
-                _authCompleted = false
-                mtu = 23
-                // Fail fast any coroutine waiting on an in-flight write
-                pendingWrite?.second?.complete(BluetoothGatt.GATT_FAILURE)
-                pendingWrite = null
-                pendingCommand.disconnect()
-            } else {
-                 _connectionStatus.value = "Connection state: $newState (Status: $status)"
-            }
+            gattMachine.onConnectionStateChange(session, status, newState)
         }
 
-        @SuppressLint("MissingPermission")
         override fun onServicesDiscovered(gatt: BluetoothGatt, status: Int) {
-            if (this@BluetoothLeManager.gatt != gatt) return
+            val session = sessions[gatt] ?: return
             Log.d("BackpackBLE", "onServicesDiscovered status=$status")
-            if (status == BluetoothGatt.GATT_SUCCESS) {
-                val service = gatt.getService(SERVICE_UUID)
-                val ipixelService = gatt.getService(IPixelProtocol.SERVICE_UUID)
-                if (service != null) {
-                    rememberFamily(gatt, PanelFamily.Backpack)
-                    val ctrlChar = service.getCharacteristic(CHAR_CTRL_UUID)
-                    val dataChar = service.getCharacteristic(CHAR_DATA_UUID)
-                    if (ctrlChar != null && dataChar != null) {
-                         Log.d("BackpackBLE", "Target Service & Characteristics Found!")
-                         
-                         // Log characteristic properties for debug
-                         Log.d("BackpackBLE", "CTRL props: ${ctrlChar.properties} DATA props: ${dataChar.properties}")
-                         val authService = gatt.getService(SERVICE_AUTH_UUID)
-                         if (authService != null) {
-                             val authWriteChar = authService.getCharacteristic(CHAR_AUTH_WRITE_UUID)
-                             val authNotifyChar = authService.getCharacteristic(CHAR_AUTH_NOTIFY_UUID) 
-                             Log.d("BackpackBLE", "AUTH_WRITE props: ${authWriteChar?.properties} AUTH_NOTIFY props: ${authNotifyChar?.properties}")
-                         }
-                         
-                         // Manufacturer sequence: enable A953, enable AE02, then requestMtu(512)
-                         // They do it all in rapid succession
-                         // Watchdog covers every failure path below (missing char/descriptor, failed
-                         // descriptor write) that would never reach requestMtu
-                         armMtuWatchdog(gatt)
-                         enableNotification(gatt, service, NOTIFY_UUID)
-                    } else {
-                        _connectionStatus.value = "Target Characteristics Not Found"
-                        Log.e("BackpackBLE", "Characteristics $CHAR_CTRL_UUID or $CHAR_DATA_UUID not found")
-                    }
-                } else if (ipixelService != null) {
-                    // iPixel panel: enable FA03, then the same MTU request and watchdog as the backpack
-                    Log.d("BackpackBLE", "iPixel service 00FA found")
-                    rememberFamily(gatt, PanelFamily.IPixel)
-                    // FA02 also allows write-without-response; uploads were verified with responses
-                    ipixelService.getCharacteristic(IPixelProtocol.WRITE_UUID)?.writeType =
-                        BluetoothGattCharacteristic.WRITE_TYPE_DEFAULT
-                    armMtuWatchdog(gatt)
-                    enableNotification(gatt, ipixelService, IPixelProtocol.NOTIFY_UUID)
-                } else {
-                    _connectionStatus.value = "Target Service Not Found"
-                    Log.e("BackpackBLE", "Service $SERVICE_UUID not found")
-                }
-                
-                // Keep logging all for debug
-                val logBuilder = StringBuilder()
-                logBuilder.append("Services Discovered:\n")
-                gatt.services.forEach { s ->
-                    logBuilder.append("S: ${s.uuid}\n")
-                    s.characteristics.forEach { c ->
-                         logBuilder.append("  C: ${c.uuid} props: ${c.properties}\n")
-                    }
-                }
-                _servicesLog.value = logBuilder.toString()
-            } else {
-                Log.e("BackpackBLE", "Service Discovery Failed: $status")
-                _connectionStatus.value = "Service Discovery Failed: $status"
-            }
+            gattMachine.onServicesDiscovered(session, status)
         }
 
         override fun onCharacteristicChanged(
@@ -796,8 +776,8 @@ class BluetoothLeManager @Inject constructor(
             characteristic: BluetoothGattCharacteristic,
             value: ByteArray
         ) {
-            if (this@BluetoothLeManager.gatt != gatt) return
-            handleNotification(characteristic, value)
+            val session = sessions[gatt] ?: return
+            gattMachine.onCharacteristicChanged(session, characteristic.uuid, value)
         }
 
         @Deprecated("Deprecated in Java")
@@ -805,66 +785,26 @@ class BluetoothLeManager @Inject constructor(
             gatt: BluetoothGatt,
             characteristic: BluetoothGattCharacteristic
         ) {
-            if (this@BluetoothLeManager.gatt != gatt) return
+            val session = sessions[gatt] ?: return
             @Suppress("DEPRECATION")
-            handleNotification(characteristic, characteristic.value)
+            val value = characteristic.value ?: return
+            gattMachine.onCharacteristicChanged(session, characteristic.uuid, value)
         }
-        
+
         override fun onDescriptorWrite(
             gatt: BluetoothGatt,
             descriptor: BluetoothGattDescriptor,
             status: Int
         ) {
-            if (this@BluetoothLeManager.gatt != gatt) return
-            val charUuid = descriptor.characteristic.uuid
-            Log.d("BackpackBLE", "onDescriptorWrite: char=${charUuid.toString().substring(4,8)} status=$status")
-            
-            if (status == BluetoothGatt.GATT_SUCCESS) {
-                if (charUuid == NOTIFY_UUID) {
-                    // A953 enabled, now enable AE02 (manufacturer does both quickly)
-                    Log.d("BackpackBLE", "A953 enabled, now enabling AE02...")
-                    val authService = gatt.getService(SERVICE_AUTH_UUID)
-                    if (authService != null) {
-                        enableNotification(gatt, authService, CHAR_AUTH_NOTIFY_UUID)
-                    } else {
-                        Log.w("BackpackBLE", "Auth Service AE00 not found - requesting MTU without it")
-                        requestMtuIfPermitted(gatt)
-                    }
-                } else if (charUuid == CHAR_AUTH_NOTIFY_UUID) {
-                    // AE02 enabled, now request MTU 512 (manufacturer sequence)
-                    Log.d("BackpackBLE", "AE02 enabled. Requesting MTU 512...")
-                    requestMtuIfPermitted(gatt)
-                } else if (charUuid == IPixelProtocol.NOTIFY_UUID) {
-                    Log.d("BackpackBLE", "FA03 enabled. Requesting MTU 512...")
-                    requestMtuIfPermitted(gatt)
-                }
-            } else {
-                Log.e("BackpackBLE", "Failed to enable notifications: $status")
-                _connectionStatus.value = "Failed to enable notifications: $status"
-                continueWithDefaultMtu(gatt, "descriptor write failed ($status)")
-            }
+            val session = sessions[gatt] ?: return
+            Log.d("BackpackBLE", "onDescriptorWrite: char=${descriptor.characteristic.uuid.toString().substring(4, 8)} status=$status")
+            gattMachine.onDescriptorWrite(session, descriptor.characteristic.uuid, status)
         }
 
-        @SuppressLint("MissingPermission")
         override fun onMtuChanged(gatt: BluetoothGatt, mtu: Int, status: Int) {
-            if (this@BluetoothLeManager.gatt != gatt) return
-            connectionPreferences.edit().putString("last_device_address", gatt.device.address).apply()
+            val session = sessions[gatt] ?: return
             Log.d("BackpackBLE", "onMtuChanged: mtu=$mtu status=$status")
-            // A late callback after the watchdog already moved us to READY must not change the
-            // MTU (and thus the chunk size) under a running transfer
-            if (!MtuNegotiation.shouldAcceptMtuChange(connectionPhase)) {
-                Log.w("BackpackBLE", "Ignoring late onMtuChanged mtu=$mtu (phase=$connectionPhase)")
-                return
-            }
-            cancelMtuWatchdog()
-            connectionPhase = GattRetryPolicy.Phase.READY
-            this@BluetoothLeManager.mtu = MtuNegotiation.effectiveMtu(status, mtu)
-            if (status == BluetoothGatt.GATT_SUCCESS) {
-                _connectionStatus.value = "Ready (MTU=${this@BluetoothLeManager.mtu})"
-            } else {
-                _connectionStatus.value = "Ready (MTU negotiation failed, using default)"
-            }
-            publishConnectedPanel(gatt)
+            gattMachine.onMtuChanged(session, mtu, status)
         }
 
         override fun onCharacteristicWrite(
@@ -872,104 +812,101 @@ class BluetoothLeManager @Inject constructor(
             characteristic: BluetoothGattCharacteristic,
             status: Int
         ) {
-            Log.d("BackpackBLE", "onCharacteristicWrite: char=${characteristic.uuid.toString().substring(4,8)} status=$status")
-            if (this@BluetoothLeManager.gatt != gatt) return
-            val pending = pendingWrite
-            if (pending != null && pending.first == characteristic.uuid) {
-                pending.second.complete(status)
-            } else {
-                // Stale callback (after timeout) or callback for a different characteristic —
-                // completing the wrong deferred would attribute this status to the wrong write
-                Log.w("BackpackBLE", "Ignoring unexpected write callback for ${characteristic.uuid.toString().substring(4,8)}")
-            }
+            val session = sessions[gatt] ?: return
+            gattMachine.onCharacteristicWrite(session, characteristic.uuid, status)
         }
     } // Close gattCallback
 
-    @SuppressLint("MissingPermission")
-    private fun enableNotification(gatt: BluetoothGatt, service: BluetoothGattService, charUuid: java.util.UUID) {
-        val notifyChar = service.getCharacteristic(charUuid)
-        if (notifyChar != null) {
-            gatt.setCharacteristicNotification(notifyChar, true)
-            val descriptor = notifyChar.getDescriptor(java.util.UUID.fromString("00002902-0000-1000-8000-00805f9b34fb"))
-            if (descriptor != null) {
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                    gatt.writeDescriptor(descriptor, BluetoothGattDescriptor.ENABLE_NOTIFICATION_VALUE)
+    private class AndroidGattSession(
+        val gatt: BluetoothGatt,
+        override val address: String,
+        override val name: String?
+    ) : GattSession {
+        override fun hasService(uuid: java.util.UUID): Boolean = gatt.getService(uuid) != null
+
+        override fun hasCharacteristic(serviceUuid: java.util.UUID, charUuid: java.util.UUID): Boolean =
+            gatt.getService(serviceUuid)?.getCharacteristic(charUuid) != null
+
+        @SuppressLint("MissingPermission")
+        override fun discoverServices(): Boolean = try {
+            gatt.discoverServices()
+        } catch (e: SecurityException) {
+            Log.w("BackpackBLE", "discoverServices denied by missing Bluetooth permission", e)
+            false
+        }
+
+        @SuppressLint("MissingPermission")
+        override fun enableNotification(serviceUuid: java.util.UUID, charUuid: java.util.UUID): Boolean {
+            val service = gatt.getService(serviceUuid) ?: return false
+            val notifyChar = service.getCharacteristic(charUuid)
+            if (notifyChar == null) {
+                Log.w("BackpackBLE", "Characteristic $charUuid missing")
+                return false
+            }
+            val descriptor = notifyChar.getDescriptor(GattConnectionMachine.CCCD_UUID)
+            if (descriptor == null) {
+                Log.w("BackpackBLE", "CCCD missing on $charUuid")
+                return false
+            }
+            return try {
+                gatt.setCharacteristicNotification(notifyChar, true)
+                val started = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                    gatt.writeDescriptor(descriptor, BluetoothGattDescriptor.ENABLE_NOTIFICATION_VALUE) == BluetoothStatusCodes.SUCCESS
                 } else {
                     @Suppress("DEPRECATION")
                     descriptor.setValue(BluetoothGattDescriptor.ENABLE_NOTIFICATION_VALUE)
                     @Suppress("DEPRECATION")
                     gatt.writeDescriptor(descriptor)
                 }
-                Log.d("BackpackBLE", "Enabling notifications on $charUuid")
-            } else {
-                Log.w("BackpackBLE", "CCCD missing on $charUuid")
-                continueWithDefaultMtu(gatt, "CCCD missing")
+                if (started) Log.d("BackpackBLE", "Enabling notifications on $charUuid")
+                started
+            } catch (e: SecurityException) {
+                Log.w("BackpackBLE", "enableNotification denied by missing Bluetooth permission", e)
+                false
             }
-        } else {
-            Log.w("BackpackBLE", "Characteristic $charUuid missing")
-            continueWithDefaultMtu(gatt, "notify characteristic missing")
+        }
+
+        override fun prepareIPixelWrite() {
+            // FA02 also allows write-without-response; uploads were verified with responses
+            gatt.getService(IPixelProtocol.SERVICE_UUID)
+                ?.getCharacteristic(IPixelProtocol.WRITE_UUID)
+                ?.writeType = BluetoothGattCharacteristic.WRITE_TYPE_DEFAULT
+        }
+
+        @SuppressLint("MissingPermission")
+        override fun requestMtu(mtu: Int): Boolean = try {
+            gatt.requestMtu(mtu)
+        } catch (e: SecurityException) {
+            Log.w("BackpackBLE", "MTU request denied by missing Bluetooth permission", e)
+            false
+        } catch (e: Exception) {
+            Log.w("BackpackBLE", "MTU request failed", e)
+            false
+        }
+
+        @SuppressLint("MissingPermission")
+        override fun close() {
+            try {
+                gatt.disconnect()
+            } catch (e: SecurityException) {
+                Log.w("BackpackBLE", "disconnect denied by missing Bluetooth permission", e)
+            }
+            try {
+                gatt.close()
+            } catch (e: SecurityException) {
+                Log.w("BackpackBLE", "close denied by missing Bluetooth permission", e)
+            }
         }
     }
 
-    @SuppressLint("MissingPermission")
-    private fun requestMtuIfPermitted(gatt: BluetoothGatt) {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
-            ActivityCompat.checkSelfPermission(context, Manifest.permission.BLUETOOTH_CONNECT) !=
-            PackageManager.PERMISSION_GRANTED
-        ) {
-            Log.w("BackpackBLE", "Skipping MTU request because Bluetooth connect permission is unavailable")
-            continueWithDefaultMtu(gatt, "missing permission")
-            return
-        }
-        val started = runCatching { gatt.requestMtu(512) }
-            .onFailure { Log.w("BackpackBLE", "MTU request failed", it) }
-            .getOrDefault(false)
-        if (!started) {
-            continueWithDefaultMtu(gatt, "requestMtu not started")
-            return
-        }
-        // onMtuChanged may never arrive — restart the watchdog for the MTU phase
-        armMtuWatchdog(gatt)
-    }
-
-    private fun armMtuWatchdog(gatt: BluetoothGatt) {
-        cancelMtuWatchdog()
-        val timeout = Runnable { continueWithDefaultMtu(gatt, "MTU negotiation timeout") }
-        mtuTimeout = timeout
-        mainHandler.postDelayed(timeout, MtuNegotiation.TIMEOUT_MS)
-    }
-
-    private fun cancelMtuWatchdog() {
-        mtuTimeout?.let(mainHandler::removeCallbacks)
-        mtuTimeout = null
-    }
-
-    @Volatile private var mtuTimeout: Runnable? = null
-
-    /** Proceeds with the default MTU (23) and reaches READY if MTU negotiation did not complete. */
-    private fun continueWithDefaultMtu(gatt: BluetoothGatt, reason: String) {
-        if (this.gatt != gatt || !MtuNegotiation.shouldFallBack(connectionPhase)) return
-        cancelMtuWatchdog()
-        Log.w("BackpackBLE", "Continuing with default MTU: $reason")
-        mtu = MtuNegotiation.DEFAULT_MTU
-        connectionPhase = GattRetryPolicy.Phase.READY
-        _connectionStatus.value = "Ready (MTU negotiation failed, using default)"
-        publishConnectedPanel(gatt)
-    }
-
-    private fun rememberFamily(gatt: BluetoothGatt, family: PanelFamily) {
-        connectedFamily = family
-        connectionPreferences.edit().putString("family_${gatt.device.address}", family.name).apply()
-    }
-
-    private fun handleNotification(characteristic: BluetoothGattCharacteristic, value: ByteArray) {
-        if (characteristic.uuid == NOTIFY_UUID || characteristic.uuid == CHAR_AUTH_NOTIFY_UUID) {
+    private fun handleNotification(charUuid: java.util.UUID, value: ByteArray) {
+        if (charUuid == NOTIFY_UUID || charUuid == CHAR_AUTH_NOTIFY_UUID) {
             val hex = value.joinToString("") { "%02X".format(it) }
-            Log.d("BackpackBLE", "RX←${characteristic.uuid.toString().substring(4,8)} [${value.size}B] $hex")
-            addBleLog("RX←${characteristic.uuid.toString().substring(4,8)} [${value.size}B] $hex")
+            Log.d("BackpackBLE", "RX←${charUuid.toString().substring(4,8)} [${value.size}B] $hex")
+            addBleLog("RX←${charUuid.toString().substring(4,8)} [${value.size}B] $hex")
             _receivedData.tryEmit(value)
-            parseAck(value, characteristic.uuid)
-        } else if (characteristic.uuid == IPixelProtocol.NOTIFY_UUID) {
+            parseAck(value, charUuid)
+        } else if (charUuid == IPixelProtocol.NOTIFY_UUID) {
             val hex = value.joinToString("") { "%02X".format(it) }
             Log.d("BackpackBLE", "RX←fa03 [${value.size}B] $hex")
             addBleLog("RX←fa03 [${value.size}B] $hex")
@@ -1033,13 +970,18 @@ class BluetoothLeManager @Inject constructor(
             val nativeWriteType = characteristic.writeType
             Log.d("BackpackBLE", "writeData to ${charUuid.toString().substring(4, 8)} nativeType=${if (nativeWriteType == BluetoothGattCharacteristic.WRITE_TYPE_NO_RESPONSE) "NO_RESP" else "DEFAULT"} props=${characteristic.properties}")
 
-            val status = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                gatt?.writeCharacteristic(characteristic, data, nativeWriteType)
-            } else {
-                @Suppress("DEPRECATION")
-                characteristic.value = data
-                @Suppress("DEPRECATION")
-                if (gatt?.writeCharacteristic(characteristic) == true) 0 else 1
+            val status = try {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                    gatt?.writeCharacteristic(characteristic, data, nativeWriteType) ?: 1
+                } else {
+                    @Suppress("DEPRECATION")
+                    characteristic.value = data
+                    @Suppress("DEPRECATION")
+                    if (gatt?.writeCharacteristic(characteristic) == true) 0 else 1
+                }
+            } catch (e: SecurityException) {
+                Log.w("BackpackBLE", "writeData denied by missing Bluetooth permission", e)
+                1
             }
 
             if (status != 0) {
@@ -1111,13 +1053,18 @@ class BluetoothLeManager @Inject constructor(
             val deferred = CompletableDeferred<Int>()
             pendingWrite = charUuid to deferred
 
-            val enqueueOk = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                writingGatt.writeCharacteristic(characteristic, data, writeType) == BluetoothStatusCodes.SUCCESS
-            } else {
-                @Suppress("DEPRECATION")
-                characteristic.value = data
-                @Suppress("DEPRECATION")
-                writingGatt.writeCharacteristic(characteristic)
+            val enqueueOk = try {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                    writingGatt.writeCharacteristic(characteristic, data, writeType) == BluetoothStatusCodes.SUCCESS
+                } else {
+                    @Suppress("DEPRECATION")
+                    characteristic.value = data
+                    @Suppress("DEPRECATION")
+                    writingGatt.writeCharacteristic(characteristic)
+                }
+            } catch (e: SecurityException) {
+                Log.w("BackpackBLE", "Write denied by missing Bluetooth permission", e)
+                false
             }
 
             if (!enqueueOk) {
@@ -1210,6 +1157,17 @@ class BluetoothLeManager @Inject constructor(
     fun markAuthCompleted() {
         _authCompleted = true
     }
+
+    @SuppressLint("MissingPermission")
+    private fun safeDeviceName(device: BluetoothDevice): String? = try {
+        device.name
+    } catch (_: SecurityException) {
+        null
+    }
+
+    private fun hasConnectPermission(): Boolean =
+        Build.VERSION.SDK_INT < Build.VERSION_CODES.S ||
+            ActivityCompat.checkSelfPermission(context, Manifest.permission.BLUETOOTH_CONNECT) == PackageManager.PERMISSION_GRANTED
 
     private fun hasPermissions(): Boolean {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {

@@ -195,12 +195,15 @@ class BackpackViewModel @Inject constructor(
     fun playBuiltIn(id: Int) = transfers.playBuiltIn(id)
     fun clearUploadHistory() = transfers.clearUploadHistory()
 
+    private fun localizedString(resId: Int): String =
+        androidx.core.content.ContextCompat.getContextForLanguage(getApplication<Application>()).getString(resId)
+
     /** Sends the current time as a small GIF at the connected panel's size (64x64 when the size is unknown). */
     fun sendClock() {
         val spec = transfers.connectedPanel.value
         val gif = com.batoh.core.conversion.ClockGifRenderer.render(
             java.time.LocalTime.now(), spec?.width ?: 64, spec?.height ?: 64)
-        transfers.uploadGifBytes(gif, name = getApplication<Application>().getString(R.string.clock_send))
+        transfers.uploadGifBytes(gif, name = localizedString(R.string.clock_send))
     }
 
     private val effectGifs = java.util.concurrent.ConcurrentHashMap<String, ByteArray>()
@@ -216,7 +219,7 @@ class BackpackViewModel @Inject constructor(
 
     fun sendEffect(effect: PanelEffect) {
         viewModelScope.launch {
-            transfers.uploadGifBytes(effectGif(effect), name = getApplication<Application>().getString(effect.titleRes))
+            transfers.uploadGifBytes(effectGif(effect), name = localizedString(effect.titleRes))
         }
     }
 
@@ -431,7 +434,13 @@ fun BackpackScreen(
                 Text(stringResource(R.string.backpack_bluetooth_off), color = MaterialTheme.colorScheme.error)
                 Button(onClick = {
                     if (sendPreflight.bluetoothOff) sendPreflight.retry()
-                    else context.startActivity(android.content.Intent(android.bluetooth.BluetoothAdapter.ACTION_REQUEST_ENABLE))
+                    else try {
+                        context.startActivity(android.content.Intent(android.bluetooth.BluetoothAdapter.ACTION_REQUEST_ENABLE))
+                    } catch (_: SecurityException) {
+                        sendPreflight.request { }
+                    } catch (_: android.content.ActivityNotFoundException) {
+                        // Device has no system Bluetooth-enable dialog.
+                    }
                 }) { Text(stringResource(R.string.backpack_turn_on_bluetooth)) }
             }
             val sendEnabled = !busy && !activeUpload && !sendBlocked && chooser == SendChooser.Hidden

@@ -90,9 +90,13 @@ class BackpackTransferManager @Inject constructor(
     @Volatile private var multiRunActive = false
     /** The current panel's transfer in such a run; a lost link cancels only this, not the whole run. */
     @Volatile private var panelJob: Job? = null
-    private var userCancelledUpload = false
+    @Volatile private var userCancelledUpload = false
     /** Set when the link dropped while chunks were being sent, so the cancellation reads as a lost connection. */
     @Volatile private var connectionLostDuringUpload = false
+    /** True while an upload error path is closing the link itself, so it is not misreported as a lost connection. */
+    @Volatile private var abortingUpload = false
+    /** Incremented on each Ready/!Ready transition so a cancelled setup's finally cannot clobber the next one. */
+    private val connectionGeneration = java.util.concurrent.atomic.AtomicLong(0)
     /** [gif] (with its editor [playback]) is a ready GIF from [uploadGifBytes]; [payload] is its backpack form when built. */
     private data class UploadRequest(val name: String, val uri: Uri?, val payload: ByteArray? = null, val test: Boolean = false, val effect: Int? = null, val playlist: Boolean = false, val sequence: List<ByteArray>? = null,
         val gif: ByteArray? = null, val playback: EditorPlaybackOptions? = null,
@@ -162,12 +166,16 @@ class BackpackTransferManager @Inject constructor(
     init {
         scope.launch {
             connectionStatus.map { it.startsWith("Ready") }.distinctUntilChanged().collectLatest { ready ->
+                val gen = connectionGeneration.incrementAndGet()
                 initialized.value = false
                 _panelState.value = null
                 _builtInCount.value = null
                 if (!ready) {
+                    lastRcspResponse = null
+                    _commandError.value = null
+                    settingsBusy.value = false
                     settingsOperation.cancel()
-                    if (_uploadState.value.stage in setOf(UploadStage.Sending, UploadStage.Finishing)) {
+                    if (!abortingUpload && _uploadState.value.stage in setOf(UploadStage.Sending, UploadStage.Finishing)) {
                         if (multiRunActive) {
                             panelJob?.cancel(CancellationException("Panel connection lost"))
                         } else {
@@ -186,8 +194,10 @@ class BackpackTransferManager @Inject constructor(
                     } catch (e: Exception) {
                         logCommandError(e)
                     } finally {
-                        initialized.value = connectionStatus.value.startsWith("Ready")
-                        settingsBusy.value = false
+                        if (connectionGeneration.get() == gen) {
+                            initialized.value = connectionStatus.value.startsWith("Ready")
+                            settingsBusy.value = false
+                        }
                     }
                 } else operationMutex.withLock {
                     settingsBusy.value = true
@@ -214,8 +224,10 @@ class BackpackTransferManager @Inject constructor(
                         logCommandError(e)
                         _commandError.value = localizedString(R.string.backpack_setup_failed)
                     } finally {
-                        initialized.value = connectionStatus.value.startsWith("Ready")
-                        settingsBusy.value = false
+                        if (connectionGeneration.get() == gen) {
+                            initialized.value = connectionStatus.value.startsWith("Ready")
+                            settingsBusy.value = false
+                        }
                     }
                 }
             }
@@ -380,7 +392,8 @@ class BackpackTransferManager @Inject constructor(
                 if (it.moveToFirst()) it.getString(0) else null
             }
         }.getOrNull() ?: uri.lastPathSegment ?: "GIF"
-        _uploadState.value = _uploadState.value.copy(name = name)
+        currentCoroutineContext().ensureActive()
+        _uploadState.update { if (it.stage == UploadStage.Preparing) it.copy(name = name) else it }
         val gif = (try {
             application.contentResolver.openInputStream(uri)?.use {
                 val output = java.io.ByteArrayOutputStream()
@@ -517,6 +530,7 @@ class BackpackTransferManager @Inject constructor(
                 listOf(withContext(Dispatchers.IO) { backpackPayload(request, source) })
             }
             updateUpload(UploadStage.Sending)
+            abortingUpload = false
             try {
                 when {
                     ipixelGif != null -> doIPixelUpload(ipixelGif)
@@ -525,12 +539,15 @@ class BackpackTransferManager @Inject constructor(
                 }
             } catch (e: Exception) {
                 // A missing answer after the link already dropped is reported as a lost connection.
-                val linkGone = !connectionStatus.value.startsWith("Ready")
+                val linkGone = !abortingUpload && !connectionStatus.value.startsWith("Ready")
                 // Keep transaction ownership until the uncertain BLE session is closed.
+                abortingUpload = true
                 bluetoothManager.disconnect()
                 throw if (linkGone && e is UploadFailureException && e.failure.isMissingAnswer()) {
                     UploadFailureException(UploadFailure.ConnectionLost, e)
                 } else e
+            } finally {
+                abortingUpload = false
             }
         }
 
@@ -633,7 +650,9 @@ class BackpackTransferManager @Inject constructor(
                 }
                 bluetoothManager.restoreLastPanel(lastBefore)
                 LastPanelSize.write(application, widthBefore, heightBefore)
-                if (previous != null && bluetoothManager.connectedAddress != previous) bluetoothManager.connectToTarget()
+                if (previous != null && bluetoothManager.connectedAddress != previous) {
+                    bluetoothManager.connectToPicked(previous)
+                }
                 transferBusy.value = false
             }
         }
@@ -845,13 +864,16 @@ class BackpackTransferManager @Inject constructor(
             try {
                 operationMutex.withLock {
                     _commandError.value = null
-                    val acked = coroutineScope {
+                    val (written, acked) = coroutineScope {
                         // Listen before writing so a fast answer cannot be missed.
                         val ack = async(start = CoroutineStart.UNDISPATCHED) {
                             withTimeoutOrNull(2000) { bluetoothManager.ipixelNotifications.first { IPixelProtocol.isSettingAck(it, commandId) } }
                         }
-                        if (bluetoothManager.writeIPixel(frame)) ack.await() != null else false.also { ack.cancel() }
+                        if (bluetoothManager.writeIPixel(frame)) true to (ack.await() != null)
+                        else false.also { ack.cancel() } to false
                     }
+                    // An unanswered command leaves the link uncertain; drop it so a late ACK cannot satisfy the next retry.
+                    if (written && !acked) bluetoothManager.disconnect()
                     check(acked) { "iPixel setting 0x%02X: no OK answer".format(commandId) }
                     _ipixelSettings.value = update(_ipixelSettings.value)
                 }
@@ -1067,7 +1089,10 @@ class BackpackTransferManager @Inject constructor(
             lastAckIndex = bluetoothManager.lastAckIndex,
             lastAckStatus = { bluetoothManager.lastAckStatus },
             ackEvents = bluetoothManager.ackEvents,
-            disconnect = bluetoothManager::disconnect,
+            disconnect = {
+                abortingUpload = true
+                bluetoothManager.disconnect()
+            },
             now = SystemClock::elapsedRealtime,
             onDuplicateAck = { Log.w("BackpackBLE", "Duplicate ACK for chunk $it") },
         ).send(packets, window) { chunks ->

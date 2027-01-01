@@ -89,8 +89,9 @@ fun MoreScreen(
     onTextBannerClick: () -> Unit
 ) {
     val context = LocalContext.current
-    val appVersion = remember(context) {
-        getAppVersion(context, context.getString(R.string.home_info_version_unknown))
+    val unknownVersion = stringResource(R.string.home_info_version_unknown)
+    val appVersion = remember(context, unknownVersion) {
+        getAppVersion(context, unknownVersion)
     }
     val prefs = remember {
         context.getSharedPreferences(UiPreferences.PREFS_NAME, Context.MODE_PRIVATE)

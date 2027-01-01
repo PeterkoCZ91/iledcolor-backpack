@@ -57,7 +57,6 @@ fun CategoriesContent(
     onRetry: () -> Unit,
     modifier: Modifier = Modifier
 ) {
-    val context = LocalContext.current
     Box(modifier = modifier) {
         Crossfade(targetState = uiState, label = "categories_state") { state ->
             when (state) {
@@ -85,7 +84,7 @@ fun CategoriesContent(
                         if (state.pinnedCategories.isNotEmpty()) {
                             item(span = { GridItemSpan(maxLineSpan) }) {
                                 QuickCategorySection(
-                                    title = context.getString(R.string.categories_pinned),
+                                    title = stringResource(R.string.categories_pinned),
                                     categories = state.pinnedCategories,
                                     pinnedQueries = state.pinnedQueries,
                                     onCategoryClick = onCategoryClick,
@@ -97,7 +96,7 @@ fun CategoriesContent(
                         if (state.monthlyTrendingCategories.isNotEmpty()) {
                             item(span = { GridItemSpan(maxLineSpan) }) {
                                 QuickCategorySection(
-                                    title = context.getString(R.string.categories_monthly_trending),
+                                    title = stringResource(R.string.categories_monthly_trending),
                                     categories = state.monthlyTrendingCategories,
                                     pinnedQueries = state.pinnedQueries,
                                     onCategoryClick = onCategoryClick,
@@ -109,7 +108,7 @@ fun CategoriesContent(
                         if (state.recentCategories.isNotEmpty()) {
                             item(span = { GridItemSpan(maxLineSpan) }) {
                                 QuickCategorySection(
-                                    title = context.getString(R.string.categories_recent),
+                                    title = stringResource(R.string.categories_recent),
                                     categories = state.recentCategories,
                                     pinnedQueries = state.pinnedQueries,
                                     onCategoryClick = onCategoryClick,
@@ -121,7 +120,7 @@ fun CategoriesContent(
                         if (state.categories.isNotEmpty()) {
                             item(span = { GridItemSpan(maxLineSpan) }) {
                                 Text(
-                                    text = context.getString(R.string.categories_discover),
+                                    text = stringResource(R.string.categories_discover),
                                     style = MaterialTheme.typography.titleMedium,
                                     modifier = Modifier.padding(vertical = 8.dp).semantics { heading() }
                                 )
@@ -180,7 +179,6 @@ private fun QuickCategorySection(
     onCategoryClick: (GifCategory) -> Unit,
     onTogglePin: (GifCategory) -> Unit
 ) {
-    val context = LocalContext.current
     Column {
         Text(
             text = title,
@@ -193,7 +191,7 @@ private fun QuickCategorySection(
             items(categories, key = { it.nameEncoded }) { category ->
                 val normalizedQuery = normalizeQuery(category.nameEncoded)
                 val pinned = pinnedQueries.contains(normalizedQuery)
-                val pinLabel = context.getString(if (pinned) R.string.categories_unpin else R.string.categories_pin)
+                val pinLabel = stringResource(if (pinned) R.string.categories_unpin else R.string.categories_pin)
                 val pinnedState = stringResource(
                     if (pinned) R.string.categories_pinned_state else R.string.categories_not_pinned_state
                 )
@@ -212,9 +210,7 @@ private fun QuickCategorySection(
                     trailingIcon = {
                         Icon(
                             imageVector = if (pinnedQueries.contains(normalizedQuery)) Icons.Default.Favorite else Icons.Default.FavoriteBorder,
-                            contentDescription = context.getString(
-                                if (pinnedQueries.contains(normalizedQuery)) R.string.categories_unpin else R.string.categories_pin
-                            ),
+                            contentDescription = pinLabel,
                             // 4 dp padding inside the click area enlarges the target without
                             // changing the chip height.
                             modifier = Modifier

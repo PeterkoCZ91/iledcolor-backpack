@@ -99,6 +99,8 @@ fun LibraryRoute(
     val selection by viewModel.selection.collectAsStateWithLifecycle()
     val duplicates by viewModel.duplicates.collectAsStateWithLifecycle()
     val context = LocalContext.current
+    val storagePermissionNeeded = stringResource(R.string.library_storage_permission_needed)
+    val selectBrokenMessage = stringResource(R.string.library_select_broken)
     var pendingImport by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf<String?>(null) }
     val storagePermission = androidx.activity.compose.rememberLauncherForActivityResult(
         androidx.activity.result.contract.ActivityResultContracts.RequestPermission()
@@ -106,7 +108,7 @@ fun LibraryRoute(
         val uri = pendingImport
         pendingImport = null
         if (granted && uri != null) viewModel.importGif(android.net.Uri.parse(uri))
-        else viewModel.showMessage(context.getString(R.string.library_storage_permission_needed))
+        else viewModel.showMessage(storagePermissionNeeded)
     }
     val picker = androidx.activity.compose.rememberLauncherForActivityResult(
         androidx.activity.result.contract.ActivityResultContracts.OpenDocument()
@@ -166,7 +168,7 @@ fun LibraryRoute(
         onStartSelection = viewModel::startSelection,
         onToggleSelection = { gif ->
             if (previewDiagnoses[gif.id] is PreviewDiagnosis.Broken && gif.id !in selection) {
-                viewModel.showMessage(context.getString(R.string.library_select_broken))
+                viewModel.showMessage(selectBrokenMessage)
             } else viewModel.toggleSelection(gif)
         },
         onClearSelection = viewModel::clearSelection,
